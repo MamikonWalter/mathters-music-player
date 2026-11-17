@@ -4,7 +4,6 @@ import {
   getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
-  signInWithPopup,
   signInWithRedirect,
   signOut,
 } from 'firebase/auth'
@@ -60,24 +59,8 @@ export async function signInWithGoogle() {
   if (!auth) throw new Error('Firebase не настроен.')
   const provider = new GoogleAuthProvider()
   provider.setCustomParameters({ prompt: 'select_account' })
-
-  // Popup is smoother on desktop; mobile browsers often block it, so use
-  // a full-page redirect there.
-  const isTouch = typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches
-  if (isTouch) {
-    await signInWithRedirect(auth, provider)
-    return
-  }
-
-  try {
-    await signInWithPopup(auth, provider)
-  } catch (error) {
-    if (error?.code === 'auth/popup-blocked' || error?.code === 'auth/internal-error') {
-      await signInWithRedirect(auth, provider)
-      return
-    }
-    throw error
-  }
+  // Full-page redirect is the most reliable flow in mobile browsers and PWAs.
+  await signInWithRedirect(auth, provider)
 }
 
 export async function resolveGoogleRedirect() {

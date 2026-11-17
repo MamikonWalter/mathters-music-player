@@ -6,11 +6,13 @@ import {
   onSnapshot,
   setDoc,
   updateDoc,
+  writeBatch,
 } from 'firebase/firestore'
 import { auth, db, firebaseReady, signInWithGoogle, signOutUser, waitForAuth } from './firebase.js'
 import { parseSpotifyExport } from './spotifyParse.js'
 
 const API_BASE = String(import.meta.env.VITE_MATTERS_API_URL || '').replace(/\/$/, '')
+const API_TOKEN = String(import.meta.env.VITE_MATTERS_API_TOKEN || '').trim()
 const AUDIO_CACHE = 'mathters-audio-v1'
 const AUDIO_LIMIT = 300 * 1024 * 1024
 const blobUrls = new Map()
@@ -35,12 +37,20 @@ function apiUrl(path) {
   return API_BASE + path
 }
 
+// <audio src> не умеет передавать заголовки, поэтому для потока токен идёт в query.
+function streamUrl(path) {
+  const url = apiUrl(path)
+  if (!API_TOKEN) return url
+  return `${url}${url.includes('?') ? '&' : '?'}token=${encodeURIComponent(API_TOKEN)}`
+}
+
 async function request(path, options = {}) {
   const response = await fetch(apiUrl(path), {
     credentials: 'include',
     ...options,
     headers: {
       Accept: 'application/json',
+      ...(API_TOKEN ? { 'x-mathters-token': API_TOKEN } : {}),
       ...(options.body ? { 'Content-Type': 'application/json' } : {}),
       ...(options.headers || {}),
     },
@@ -198,6 +208,78 @@ async function pickFile() {
   })
 }
 
+const IMPORT_POLL_MS = 700
+const IMPORT_TIMEOUT_MS = 45 * 60 * 1000
+
+async function waitForImport(jobId, progress) {
+  const started = Date.now()
+  while (Date.now() - started < IMPORT_TIMEOUT_MS) {
+    const data = await request(`/api/import/spotify/status?jobId=${encodeURIComponent(jobId)}`)
+    if (!data.ok) throw new Error(data.error || 'Задача импорта не найдена.')
+    progress({
+      done: data.done || 0,
+      total: data.total || 0,
+      added: data.resolved || 0,
+      skipped: 0,
+      failed: data.failed || 0,
+      current: data.current || '',
+      cancelled: Boolean(data.cancelled),
+    })
+    if (data.complete) return data
+    await new Promise((resolve) => setTimeout(resolve, IMPORT_POLL_MS))
+  }
+  throw new Error('Импорт занял слишком много времени. Проверьте соединение с домашним API.')
+}
+
+async function saveImportedTracks(items, progress, total, failed) {
+  const user = await requireUser()
+  const existing = await getDocs(collection(db, 'users', user.uid, 'favorites'))
+  const known = new Set()
+  existing.forEach((item) => {
+    const data = item.data() || {}
+    if (!data.deleted) known.add(item.id)
+  })
+
+  const fresh = []
+  let skipped = 0
+  for (const item of items) {
+    if (!item || !item.id || known.has(item.id)) {
+      skipped += 1
+      continue
+    }
+    known.add(item.id)
+    fresh.push(item)
+  }
+
+  const now = Date.now()
+  for (let index = 0; index < fresh.length; index += 400) {
+    const batch = writeBatch(db)
+    for (const item of fresh.slice(index, index + 400)) {
+      batch.set(
+        doc(db, 'users', user.uid, 'favorites', item.id),
+        {
+          ...toTrack(item.id, item),
+          addedAt: Number(item.addedAt) || now,
+          updatedAt: now,
+          deleted: false,
+        },
+        { merge: true },
+      )
+    }
+    await batch.commit()
+    progress({
+      done: total,
+      total,
+      added: Math.min(index + 400, fresh.length),
+      skipped,
+      failed,
+      current: 'Сохраняю избранное…',
+    })
+  }
+
+  return { added: fresh.length, skipped, failed, favorites: await webApi.listFavorites() }
+}
+
 export const webApi = {
   apiKeyStatus: async () => ({ hasKey: true }),
   saveApiKey: async () => ({ ok: true }),
@@ -223,9 +305,10 @@ export const webApi = {
         const data = await request(`/api/resolve/${encodeURIComponent(videoId)}`)
         if (!data.ok && data.error) throw new Error(data.error)
         sourceUrl = data.url || data.streamUrl || ''
+        if (sourceUrl.startsWith('/')) sourceUrl = streamUrl(sourceUrl)
       } catch (error) {
         if (!API_BASE) throw error
-        sourceUrl = apiUrl(`/api/stream/${encodeURIComponent(videoId)}`)
+        sourceUrl = streamUrl(`/api/stream/${encodeURIComponent(videoId)}`)
       }
       if (!sourceUrl) throw new Error('Сервер не вернул ссылку на аудио.')
 
@@ -336,25 +419,41 @@ export const webApi = {
 
   async importSpotifyTracks(tracks) {
     const total = Array.isArray(tracks) ? tracks.length : 0
-    emit(spotifyProgressListeners, { done: 0, total, added: 0, skipped: 0, failed: 0, current: '' })
+    const progress = (payload) => emit(spotifyProgressListeners, payload)
+    progress({ done: 0, total, added: 0, skipped: 0, failed: 0, current: '' })
 
     try {
-      const data = await request('/api/import/spotify', {
+      const started = await request('/api/import/spotify', {
         method: 'POST',
         body: JSON.stringify({ tracks }),
       })
-      const favorites = Array.isArray(data.favorites) ? data.favorites : await webApi.listFavorites()
-      emit(spotifyProgressListeners, {
+      if (!started.ok) throw new Error(started.error || 'Не удалось запустить импорт.')
+
+      const result = await waitForImport(started.jobId, progress)
+      if (result.error) throw new Error(result.error)
+
+      const saved = await saveImportedTracks(result.items || [], progress, total, result.failed || 0)
+      progress({
         done: total,
         total,
-        added: Number(data.added) || 0,
-        skipped: Number(data.skipped) || 0,
-        failed: Number(data.failed) || 0,
+        added: saved.added,
+        skipped: saved.skipped,
+        failed: saved.failed,
         current: '',
+        complete: true,
+        cancelled: Boolean(result.cancelled),
       })
-      return { ok: true, favorites, ...data }
+      return {
+        ok: true,
+        favorites: saved.favorites,
+        added: saved.added,
+        skipped: saved.skipped,
+        failed: saved.failed,
+        total,
+        cancelled: Boolean(result.cancelled),
+      }
     } catch (error) {
-      emit(spotifyProgressListeners, { done: total, total, current: '' })
+      progress({ done: total, total, current: '', complete: true, error: error.message })
       return { ok: false, error: error.message }
     }
   },
@@ -363,7 +462,7 @@ export const webApi = {
     try {
       await request('/api/import/spotify/cancel', { method: 'POST' })
     } catch {
-      // The server may not expose cancellation yet.
+      // Сервер мог уже завершить задачу — это нормально.
     }
     return { ok: true }
   },

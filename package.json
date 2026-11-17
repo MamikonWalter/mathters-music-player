@@ -14,7 +14,8 @@
     "dist": "npm run build && electron-builder --win",
     "dist:portable": "npm run build && electron-builder --win portable",
     "deploy": "npm run build && wrangler deploy",
-    "preview": "npm run build && wrangler dev"
+    "preview": "npm run build && wrangler dev",
+    "api": "node server/api.js"
   },
   "dependencies": {
     "dotenv": "^18.0.9",
