@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import ApiKeyGate from './components/ApiKeyGate.jsx'
+import ApiSettings from './components/ApiSettings.jsx'
 import HomeView from './components/HomeView.jsx'
 import PlayerBar from './components/PlayerBar.jsx'
 import Sidebar from './components/Sidebar.jsx'
 import SpotifyImport from './components/SpotifyImport.jsx'
 import TrackList from './components/TrackList.jsx'
-import { BrandIcon, ImportIcon, KeyIcon, SearchIcon } from './components/Icons.jsx'
+import { BrandIcon, ImportIcon, KeyIcon, SearchIcon, SettingsIcon } from './components/Icons.jsx'
 import { setMediaPosition, syncMediaSession } from './lib/mediaSession.js'
 import { isWeb } from './pwa/setup.js'
 
@@ -24,6 +25,7 @@ function readRecent() {
 export default function App() {
   const [hasKey, setHasKey] = useState(null)
   const [keyGate, setKeyGate] = useState(false)
+  const [apiSettingsOpen, setApiSettingsOpen] = useState(false)
   const [view, setView] = useState('home')
 
   const [query, setQuery] = useState('')
@@ -453,15 +455,26 @@ export default function App() {
 
               <div className="topbar-actions">
                 {isWeb ? (
-                  <button
-                    type="button"
-                    className="account-btn"
-                    onClick={() => Promise.resolve(window.api.signOut?.()).catch(() => {})}
-                    title="Выйти из аккаунта Google"
-                    aria-label="Выйти из аккаунта Google"
-                  >
-                    M
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      onClick={() => setApiSettingsOpen(true)}
+                      title="Подключение к домашнему API"
+                      aria-label="Подключение к домашнему API"
+                    >
+                      <SettingsIcon size={18} />
+                    </button>
+                    <button
+                      type="button"
+                      className="account-btn"
+                      onClick={() => Promise.resolve(window.api.signOut?.()).catch(() => {})}
+                      title="Выйти из аккаунта Google"
+                      aria-label="Выйти из аккаунта Google"
+                    >
+                      M
+                    </button>
+                  </>
                 ) : (
                   <button type="button" className="icon-btn" onClick={() => setKeyGate(true)} title="Ключ YouTube API">
                     <KeyIcon size={18} />
@@ -627,6 +640,13 @@ export default function App() {
         <SpotifyImport
           onClose={() => setImportOpen(false)}
           onImported={(nextFavorites) => setFavorites(nextFavorites)}
+        />
+      )}
+
+      {apiSettingsOpen && (
+        <ApiSettings
+          onClose={() => setApiSettingsOpen(false)}
+          onSaved={() => showToast('Подключение к домашнему API сохранено.')}
         />
       )}
 

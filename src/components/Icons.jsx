@@ -131,6 +131,17 @@ export const KeyIcon = (props) => (
   </Svg>
 )
 
+export const SettingsIcon = (props) => (
+  <Svg {...props}>
+    <path d="M4 7h8" />
+    <path d="M16 7h4" />
+    <circle cx="14" cy="7" r="2" />
+    <path d="M4 17h4" />
+    <path d="M12 17h8" />
+    <circle cx="10" cy="17" r="2" />
+  </Svg>
+)
+
 export const ImportIcon = (props) => (
   <Svg {...props}>
     <path d="M12 4v10" />

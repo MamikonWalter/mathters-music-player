@@ -10,9 +10,8 @@ import {
 } from 'firebase/firestore'
 import { auth, db, firebaseReady, signInWithGoogle, signOutUser, waitForAuth } from './firebase.js'
 import { parseSpotifyExport } from './spotifyParse.js'
+import { getApiToken, getApiUrl } from './apiSettings.js'
 
-const API_BASE = String(import.meta.env.VITE_MATTERS_API_URL || '').replace(/\/$/, '')
-const API_TOKEN = String(import.meta.env.VITE_MATTERS_API_TOKEN || '').trim()
 const AUDIO_CACHE = 'mathters-audio-v1'
 const AUDIO_LIMIT = 300 * 1024 * 1024
 const blobUrls = new Map()
@@ -31,17 +30,19 @@ function emit(set, payload) {
 }
 
 function apiUrl(path) {
-  if (!API_BASE) {
-    throw new Error('Адрес домашнего API не задан. Укажите VITE_MATTERS_API_URL в .env.')
+  const base = getApiUrl()
+  if (!base) {
+    throw new Error('Адрес домашнего API не задан. Откройте настройки подключения в правом верхнем углу.')
   }
-  return API_BASE + path
+  return base + path
 }
 
 // <audio src> не умеет передавать заголовки, поэтому для потока токен идёт в query.
 function streamUrl(path) {
   const url = apiUrl(path)
-  if (!API_TOKEN) return url
-  return `${url}${url.includes('?') ? '&' : '?'}token=${encodeURIComponent(API_TOKEN)}`
+  const token = getApiToken()
+  if (!token) return url
+  return `${url}${url.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}`
 }
 
 async function request(path, options = {}) {
@@ -50,7 +51,7 @@ async function request(path, options = {}) {
     ...options,
     headers: {
       Accept: 'application/json',
-      ...(API_TOKEN ? { 'x-mathters-token': API_TOKEN } : {}),
+      ...(getApiToken() ? { 'x-mathters-token': getApiToken() } : {}),
       ...(options.body ? { 'Content-Type': 'application/json' } : {}),
       ...(options.headers || {}),
     },
@@ -281,6 +282,16 @@ async function saveImportedTracks(items, progress, total, failed) {
 }
 
 export const webApi = {
+  async testConnection() {
+    try {
+      // Пустой поиск проходит проверку токена и почти ничего не загружает.
+      const data = await request('/api/search?q=')
+      return { ok: Boolean(data.ok), error: data.ok ? '' : data.error || 'Сервер недоступен.' }
+    } catch (error) {
+      return { ok: false, error: error.message }
+    }
+  },
+
   apiKeyStatus: async () => ({ hasKey: true }),
   saveApiKey: async () => ({ ok: true }),
 
@@ -307,7 +318,7 @@ export const webApi = {
         sourceUrl = data.url || data.streamUrl || ''
         if (sourceUrl.startsWith('/')) sourceUrl = streamUrl(sourceUrl)
       } catch (error) {
-        if (!API_BASE) throw error
+        if (!getApiUrl()) throw error
         sourceUrl = streamUrl(`/api/stream/${encodeURIComponent(videoId)}`)
       }
       if (!sourceUrl) throw new Error('Сервер не вернул ссылку на аудио.')
