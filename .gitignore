@@ -1,0 +1,11 @@
+node_modules/
+dist/
+release/
+swyh-lite/
+.env
+.env.local
+.env.*.local
+config.json
+*.log
+.DS_Store
+Thumbs.db
