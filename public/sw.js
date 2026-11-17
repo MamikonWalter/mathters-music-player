@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'mathters-shell-v1'
+const SHELL_CACHE = 'mathters-shell-v2'
 const SCOPE = self.registration.scope
 
 const SHELL_FILES = [
@@ -45,7 +45,7 @@ self.addEventListener('fetch', (event) => {
 
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request)
+      fetch(request, { cache: 'no-store' })
         .then((response) => {
           if (response.ok) {
             const copy = response.clone()

@@ -10,8 +10,10 @@ config.json
 .DS_Store
 Thumbs.db
 
-# локальные бинарники
-tools/
+# локальные бинарники и логи (скрипт автозапуска оставляем в Git)
+tools/*
+!tools/install-autostart.ps1
+tools/cloudflared.log
 
 # wrangler files
 .wrangler

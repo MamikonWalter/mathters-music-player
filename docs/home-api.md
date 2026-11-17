@@ -39,6 +39,24 @@ Mathters home API
 npm run deploy
 ```
 
+## Автозапуск при входе в Windows
+
+Один раз установите два задания Планировщика:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\install-autostart.ps1
+```
+
+Создаются задания `Mathters Home API` и `Mathters Cloudflare Tunnel` — оба запускаются скрыто при
+входе в текущего пользователя и перезапускаются при сбое. Удаление:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\install-autostart.ps1 -Remove
+```
+
+Туннель пишет адрес в `tools\cloudflared.log` — строки с `trycloudflare.com`. Поскольку это быстрый
+туннель, адрес меняется при каждом запуске Windows и его нужно заново вставлять в шестерёнке PWA.
+
 ## Быстрый туннель (для проверки)
 
 ```bash
