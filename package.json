@@ -17,7 +17,8 @@
     "preview": "npm run build && wrangler dev"
   },
   "dependencies": {
-    "dotenv": "^18.0.9"
+    "dotenv": "^18.0.9",
+    "firebase": "^13.4.0"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "^1.70.0",

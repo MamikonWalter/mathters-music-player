@@ -6,6 +6,8 @@ import Sidebar from './components/Sidebar.jsx'
 import SpotifyImport from './components/SpotifyImport.jsx'
 import TrackList from './components/TrackList.jsx'
 import { BrandIcon, ImportIcon, KeyIcon, SearchIcon } from './components/Icons.jsx'
+import { setMediaPosition, syncMediaSession } from './lib/mediaSession.js'
+import { isWeb } from './pwa/setup.js'
 
 const RECENT_KEY = 'mathters:recent'
 
@@ -106,6 +108,13 @@ export default function App() {
     localStorage.setItem('mathters:volume', String(volume))
     if (audioRef.current) audioRef.current.volume = volume
   }, [volume])
+
+  useEffect(() => {
+    if (!isWeb || typeof window.api.subscribeFavorites !== 'function') return undefined
+    return window.api.subscribeFavorites((savedFavorites) => {
+      setFavorites(Array.isArray(savedFavorites) ? savedFavorites : [])
+    })
+  }, [])
 
   useEffect(() => {
     const unsubscribe = window.api.onTrackProgress((payload) => {
@@ -363,6 +372,23 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [togglePlay])
 
+  useEffect(() => {
+    if (!isWeb) return undefined
+    return syncMediaSession({
+      track: current,
+      playing: status === 'playing',
+      onPlay: togglePlay,
+      onPause: togglePlay,
+      onNext: () => step(1),
+      onPrev: () => step(-1),
+      onSeek: seek,
+    })
+  }, [current, status, togglePlay, step, seek])
+
+  useEffect(() => {
+    if (isWeb) setMediaPosition(currentTime, duration)
+  }, [currentTime, duration])
+
   const visibleFavorites = useMemo(() => {
     const text = favFilter.trim().toLowerCase()
     if (!text) return favorites
@@ -426,9 +452,21 @@ export default function App() {
               </form>
 
               <div className="topbar-actions">
-                <button type="button" className="icon-btn" onClick={() => setKeyGate(true)} title="Ключ YouTube API">
-                  <KeyIcon size={18} />
-                </button>
+                {isWeb ? (
+                  <button
+                    type="button"
+                    className="account-btn"
+                    onClick={() => Promise.resolve(window.api.signOut?.()).catch(() => {})}
+                    title="Выйти из аккаунта Google"
+                    aria-label="Выйти из аккаунта Google"
+                  >
+                    M
+                  </button>
+                ) : (
+                  <button type="button" className="icon-btn" onClick={() => setKeyGate(true)} title="Ключ YouTube API">
+                    <KeyIcon size={18} />
+                  </button>
+                )}
               </div>
             </header>
           )}
