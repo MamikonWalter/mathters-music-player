@@ -12,17 +12,12 @@
     "build": "vite build",
     "start": "npm run build && electron .",
     "dist": "npm run build && electron-builder --win",
-    "dist:portable": "npm run build && electron-builder --win portable",
-    "deploy": "npm run build && wrangler deploy",
-    "preview": "npm run build && wrangler dev",
-    "api": "node server/api.js"
+    "dist:portable": "npm run build && electron-builder --win portable"
   },
   "dependencies": {
-    "dotenv": "^18.0.9",
-    "firebase": "^13.4.0"
+    "dotenv": "^18.0.9"
   },
   "devDependencies": {
-    "@cloudflare/vite-plugin": "^1.70.0",
     "@vitejs/plugin-react": "^6.2.1",
     "concurrently": "^10.0.6",
     "electron": "^45.2.2",
@@ -30,8 +25,7 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "vite": "^8.3.5",
-    "wait-on": "^9.5.1",
-    "wrangler": "^4.164.0"
+    "wait-on": "^9.5.1"
   },
   "build": {
     "appId": "com.mathters.music",
