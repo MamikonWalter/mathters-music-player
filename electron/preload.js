@@ -21,6 +21,10 @@ const api = {
 
   openExternal: (url) => ipcRenderer.invoke('shell:open', url),
 
+  getSyncState: () => ipcRenderer.invoke('sync:getState'),
+  configureSync: (config) => ipcRenderer.invoke('sync:configure', config),
+  syncNow: () => ipcRenderer.invoke('sync:now'),
+
   onTrackProgress: (callback) => {
     const handler = (_event, payload) => callback(payload)
     ipcRenderer.on('track:progress', handler)
@@ -31,6 +35,12 @@ const api = {
     const handler = (_event, payload) => callback(payload)
     ipcRenderer.on('spotify:progress', handler)
     return () => ipcRenderer.removeListener('spotify:progress', handler)
+  },
+
+  onSyncState: (callback) => {
+    const handler = (_event, payload) => callback(payload)
+    ipcRenderer.on('sync:state', handler)
+    return () => ipcRenderer.removeListener('sync:state', handler)
   },
 }
 

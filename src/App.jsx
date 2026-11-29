@@ -4,6 +4,7 @@ import HomeView from './components/HomeView.jsx'
 import PlayerBar from './components/PlayerBar.jsx'
 import Sidebar from './components/Sidebar.jsx'
 import SpotifyImport from './components/SpotifyImport.jsx'
+import SyncSettings from './components/SyncSettings.jsx'
 import TrackList from './components/TrackList.jsx'
 import { BrandIcon, ImportIcon, KeyIcon, SearchIcon } from './components/Icons.jsx'
 
@@ -59,6 +60,8 @@ export default function App() {
   const [cache, setCache] = useState({ files: 0, bytes: 0, limitBytes: 0 })
   const [updating, setUpdating] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
+  const [syncOpen, setSyncOpen] = useState(false)
+  const [syncState, setSyncState] = useState({ configured: false, syncing: false, lastSyncAt: null, lastError: '', owner: '', repo: '', hasToken: false })
 
   const audioRef = useRef(null)
   const currentRef = useRef(null)
@@ -78,11 +81,12 @@ export default function App() {
   useEffect(() => {
     let alive = true
 
-    Promise.all([window.api.apiKeyStatus(), window.api.listFavorites()])
-      .then(([keyStatus, savedFavorites]) => {
+    Promise.all([window.api.apiKeyStatus(), window.api.listFavorites(), window.api.getSyncState ? window.api.getSyncState() : Promise.resolve(null)])
+      .then(([keyStatus, savedFavorites, sync]) => {
         if (!alive) return
         setHasKey(Boolean(keyStatus && keyStatus.hasKey))
         setFavorites(Array.isArray(savedFavorites) ? savedFavorites : [])
+        if (sync) setSyncState((prev) => ({ ...prev, ...sync }))
       })
       .catch(() => {
         if (!alive) return
@@ -112,6 +116,14 @@ export default function App() {
       if (currentRef.current && payload.videoId === currentRef.current.id) {
         setDownloadProgress(Math.round(Number(payload.percent) || 0))
       }
+    })
+    return unsubscribe
+  }, [])
+
+  useEffect(() => {
+    if (!window.api.onSyncState) return undefined
+    const unsubscribe = window.api.onSyncState((state) => {
+      if (state) setSyncState((prev) => ({ ...prev, ...state }))
     })
     return unsubscribe
   }, [])
@@ -350,6 +362,37 @@ export default function App() {
     }
   }, [showToast])
 
+  const handleSyncNow = useCallback(async () => {
+    if (!window.api.syncNow) return
+    try {
+      const result = await window.api.syncNow()
+      if (result?.state) setSyncState((prev) => ({ ...prev, ...result.state }))
+      if (Array.isArray(result?.favorites)) setFavorites(result.favorites)
+      if (result?.ok) showToast('Синхронизация завершена.')
+      else if (result?.error) showToast(result.error)
+    } catch (error) {
+      showToast('Ошибка синхронизации: ' + (error?.message || 'неизвестная ошибка'))
+    }
+  }, [showToast])
+
+  const handleSaveSyncConfig = useCallback(async (config) => {
+    if (!window.api.configureSync) return { ok: false, error: 'Синхронизация недоступна.' }
+    try {
+      const result = await window.api.configureSync(config)
+      if (result?.state) setSyncState((prev) => ({ ...prev, ...result.state }))
+      if (result?.ok) {
+        showToast('Настройки синхронизации сохранены.')
+        return result
+      }
+      showToast(result?.error || 'Не удалось сохранить настройки.')
+      return result
+    } catch (error) {
+      const msg = error?.message || 'Не удалось сохранить настройки.'
+      showToast(msg)
+      return { ok: false, error: msg }
+    }
+  }, [showToast])
+
   useEffect(() => {
     const onKeyDown = (event) => {
       if (event.code !== 'Space') return
@@ -399,6 +442,9 @@ export default function App() {
           updating={updating}
           onChangeKey={() => setKeyGate(true)}
           onSearch={runSearch}
+          syncState={syncState}
+          onSyncNow={handleSyncNow}
+          onOpenSync={() => setSyncOpen(true)}
         />
 
         <main className="main">
@@ -589,6 +635,15 @@ export default function App() {
         <SpotifyImport
           onClose={() => setImportOpen(false)}
           onImported={(nextFavorites) => setFavorites(nextFavorites)}
+        />
+      )}
+
+      {syncOpen && (
+        <SyncSettings
+          state={syncState}
+          onClose={() => setSyncOpen(false)}
+          onSave={handleSaveSyncConfig}
+          onSyncNow={handleSyncNow}
         />
       )}
 

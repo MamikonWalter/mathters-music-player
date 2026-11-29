@@ -8,6 +8,7 @@ const { JsonStore } = require('./lib/store')
 const spotify = require('./lib/spotify')
 const youtube = require('./lib/youtube')
 const ytdlp = require('./lib/ytdlp')
+const { GitHubFavoritesSync } = require('./lib/githubFavoritesSync')
 
 require('dotenv').config({ path: path.join(__dirname, '..', '.env') })
 
@@ -65,7 +66,7 @@ const isDev = process.argv.includes('--dev')
 let mainWindow = null
 let cacheDir = ''
 let configStore = null
-let favoritesStore = null
+let syncService = null
 let spotifyMapStore = null
 let spotifyJob = null
 
@@ -75,7 +76,16 @@ function initStorage() {
   fs.mkdirSync(cacheDir, { recursive: true })
 
   configStore = new JsonStore(path.join(userData, 'config.json'), {})
-  favoritesStore = new JsonStore(path.join(userData, 'favorites.json'), [])
+  syncService = new GitHubFavoritesSync({
+    userDataDir: userData,
+    configStore,
+    onStateChange: (state) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('sync:state', state)
+      }
+    },
+  })
+  syncService.load()
   spotifyMapStore = new JsonStore(path.join(userData, 'spotify-import.json'), {
     version: 1,
     tracks: {},
@@ -90,8 +100,7 @@ function getApiKey() {
 }
 
 function readFavorites() {
-  const list = favoritesStore.get()
-  return Array.isArray(list) ? list : []
+  return syncService ? syncService.listFavorites() : []
 }
 
 function spotifyKey(track) {
@@ -234,15 +243,22 @@ function registerIpc() {
   ipcMain.handle('fav:toggle', (_event, rawTrack) => {
     const track = sanitizeTrack(rawTrack)
     if (!track) return { favorites: readFavorites(), added: false }
+    return syncService.toggleFavorite(track)
+  })
 
-    const list = readFavorites()
-    const exists = list.some((item) => item.id === track.id)
-    const next = exists
-      ? list.filter((item) => item.id !== track.id)
-      : [{ ...track, addedAt: Date.now() }, ...list]
-
-    favoritesStore.set(next)
-    return { favorites: next, added: !exists }
+  ipcMain.handle('sync:getState', () => (syncService ? syncService.getState() : { configured: false }))
+  ipcMain.handle('sync:configure', (_event, config) => {
+    if (!syncService) return { ok: false, error: 'Сервис синхронизации недоступен.' }
+    try {
+      const state = syncService.saveConfig(config || {})
+      return { ok: true, state }
+    } catch (error) {
+      return { ok: false, error: error.message }
+    }
+  })
+  ipcMain.handle('sync:now', async () => {
+    if (!syncService) return { ok: false, error: 'Сервис синхронизации недоступен.' }
+    return syncService.syncNow({ reason: 'manual' })
   })
 
   ipcMain.handle('spotify:pick', async () => {
@@ -281,8 +297,6 @@ function registerIpc() {
     const job = { cancelled: false }
     spotifyJob = job
 
-    let favorites = readFavorites()
-    const existingIds = new Set(favorites.map((track) => track.id))
     const total = tracks.length
     let processed = 0
     let added = 0
@@ -304,6 +318,8 @@ function registerIpc() {
       if (!sender.isDestroyed()) sender.send('spotify:progress', payload)
     }
 
+    const hasFavorite = (id) => readFavorites().some((t) => t.id === id)
+
     try {
       for (const item of tracks) {
         if (job.cancelled) break
@@ -313,14 +329,13 @@ function registerIpc() {
         let handledCached = false
 
         if (cached && cached.youtubeId) {
-          if (existingIds.has(cached.youtubeId)) {
+          if (hasFavorite(cached.youtubeId)) {
             skipped += 1
             handledCached = true
           } else if (cached.favorite) {
             const restored = sanitizeTrack(cached.favorite)
             if (restored) {
-              favorites = [{ ...restored, addedAt: Date.now() }, ...favorites]
-              existingIds.add(restored.id)
+              syncService.upsertActiveFavorite(restored, Date.now(), { silent: true })
               added += 1
               handledCached = true
             }
@@ -329,19 +344,8 @@ function registerIpc() {
 
         if (handledCached) {
           processed += 1
-          sendProgress({
-            done: processed,
-            total,
-            added,
-            skipped,
-            failed,
-            current: `${item.artist ? `${item.artist} — ` : ''}${item.title}`.slice(0, 220),
-            cancelled: job.cancelled,
-          })
-          if (processed % 10 === 0) {
-            favoritesStore.set(favorites)
-            saveMap()
-          }
+          sendProgress({ done: processed, total, added, skipped, failed, current: `${item.artist ? `${item.artist} — ` : ''}${item.title}`.slice(0, 220), cancelled: job.cancelled })
+          if (processed % 10 === 0) { saveMap(); if (syncService) syncService.emit() }
           if (job.cancelled) break
           continue
         }
@@ -349,9 +353,7 @@ function registerIpc() {
         const query = [item.artist, item.title].filter(Boolean).join(' ')
         let found = null
         try {
-          found = await ytdlp.searchTrack(query, {
-            duration: item.durationMs > 0 ? item.durationMs / 1000 : 0,
-          })
+          found = await ytdlp.searchTrack(query, { duration: item.durationMs > 0 ? item.durationMs / 1000 : 0 })
           consecutiveErrors = 0
         } catch (error) {
           consecutiveErrors += 1
@@ -365,94 +367,39 @@ function registerIpc() {
           if (!track) {
             failed += 1
             map.tracks[key] = { status: 'failed', spotify: item, at: new Date().toISOString() }
-          } else if (existingIds.has(track.id)) {
+          } else if (hasFavorite(track.id)) {
             skipped += 1
-            map.tracks[key] = {
-              status: 'skipped',
-              spotify: item,
-              youtubeId: track.id,
-              favorite: track,
-              at: new Date().toISOString(),
-            }
+            map.tracks[key] = { status: 'skipped', spotify: item, youtubeId: track.id, favorite: track, at: new Date().toISOString() }
           } else {
-            favorites = [{ ...track, addedAt: Date.now() }, ...favorites]
-            existingIds.add(track.id)
+            syncService.upsertActiveFavorite(track, Date.now(), { silent: true })
             added += 1
-            map.tracks[key] = {
-              status: 'added',
-              spotify: item,
-              youtubeId: track.id,
-              favorite: track,
-              at: new Date().toISOString(),
-            }
+            map.tracks[key] = { status: 'added', spotify: item, youtubeId: track.id, favorite: track, at: new Date().toISOString() }
           }
         } else {
           failed += 1
-          map.tracks[key] = {
-            status: 'failed',
-            spotify: item,
-            error: 'not found',
-            at: new Date().toISOString(),
-          }
+          map.tracks[key] = { status: 'failed', spotify: item, error: 'not found', at: new Date().toISOString() }
         }
 
         processed += 1
-        sendProgress({
-          done: processed,
-          total,
-          added,
-          skipped,
-          failed,
-          current: `${item.artist ? `${item.artist} — ` : ''}${item.title}`.slice(0, 220),
-          cancelled: job.cancelled,
-        })
+        sendProgress({ done: processed, total, added, skipped, failed, current: `${item.artist ? `${item.artist} — ` : ''}${item.title}`.slice(0, 220), cancelled: job.cancelled })
 
-        if (processed % 10 === 0) {
-          favoritesStore.set(favorites)
-          saveMap()
-        }
+        if (processed % 10 === 0) { saveMap(); if (syncService) { syncService.persistLocal(); syncService.emit(); syncService.schedulePush(6000) } }
         if (job.cancelled) break
 
-        // Небольшая пауза, чтобы не долбить поиск YouTube сотнями запросов подряд.
         await new Promise((resolve) => setTimeout(resolve, 180))
       }
 
-      favoritesStore.set(favorites)
       saveMap()
-      return {
-        ok: true,
-        total,
-        added,
-        skipped,
-        failed,
-        cancelled: job.cancelled,
-        favorites,
-      }
+      if (syncService) { syncService.persistLocal(); syncService.emit(); syncService.schedulePush(2000) }
+      return { ok: true, total, added, skipped, failed, cancelled: job.cancelled, favorites: readFavorites() }
     } catch (error) {
-      favoritesStore.set(favorites)
       saveMap()
-      return {
-        ok: false,
-        error: error.message,
-        total,
-        added,
-        skipped,
-        failed,
-        cancelled: job.cancelled,
-        favorites,
-      }
+      if (syncService) { syncService.persistLocal(); syncService.emit(); syncService.schedulePush(2000) }
+      return { ok: false, error: error.message, total, added, skipped, failed, cancelled: job.cancelled, favorites: readFavorites() }
     } finally {
       spotifyJob = null
       saveMap()
-      sendProgress({
-        done: processed,
-        total,
-        added,
-        skipped,
-        failed,
-        complete: true,
-        cancelled: job.cancelled,
-      })
+      sendProgress({ done: processed, total, added, skipped, failed, complete: true, cancelled: job.cancelled })
     }
   })
 
@@ -544,6 +491,12 @@ function createWindow() {
 
   mainWindow.once('ready-to-show', () => mainWindow.show())
 
+  mainWindow.on('focus', () => {
+    if (syncService && syncService.isConfigured()) {
+      syncService.syncNow({ reason: 'focus' }).catch(() => {})
+    }
+  })
+
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) shell.openExternal(url)
     return { action: 'deny' }
@@ -591,8 +544,15 @@ if (!gotLock) {
     // Заранее качаем yt-dlp, чтобы первый трек не ждал установки.
     ytdlp.warmup()
 
+    if (syncService && syncService.isConfigured()) {
+      syncService.syncNow({ reason: 'launch' }).catch(() => {})
+    }
+
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow()
+      if (syncService && syncService.isConfigured()) {
+        syncService.syncNow({ reason: 'activate' }).catch(() => {})
+      }
     })
   })
 }

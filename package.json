@@ -10,6 +10,7 @@
   "scripts": {
     "dev": "concurrently -k -n vite,electron -c cyan,magenta \"vite\" \"wait-on tcp:127.0.0.1:5173 && electron . --dev\"",
     "build": "vite build",
+    "test": "node --test tests/favoritesSync.test.cjs",
     "start": "npm run build && electron .",
     "dist": "npm run build && electron-builder --win",
     "dist:portable": "npm run build && electron-builder --win portable"
@@ -36,6 +37,7 @@
     "files": [
       "dist/**/*",
       "electron/**/*",
+      "shared/**/*",
       "build/icon.png",
       "package.json"
     ],
