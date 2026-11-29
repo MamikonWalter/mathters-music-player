@@ -3,6 +3,41 @@ import * as syncCore from '../../shared/favoritesSync.js'
 import { createGitHubSyncClient } from '../../shared/githubSyncClient.js'
 
 const SecureStore = registerPlugin('SecureStore')
+const Ytdlp = registerPlugin('Ytdlp')
+
+function withTimeout(promise, ms, message) {
+  let timer
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message || 'Таймаут операции')), ms)
+  })
+  return Promise.race([Promise.resolve(promise), timeout]).finally(() => clearTimeout(timer))
+}
+
+let ytdlpFreshChecked = false
+function isYtdlpVersionOld(version) {
+  const m = String(version || '').match(/^(\d{4})\.(\d{2})\.(\d{2})/)
+  if (!m) return true
+  const t = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
+  if (!Number.isFinite(t)) return true
+  return (Date.now() - t) > 60 * 24 * 60 * 60 * 1000
+}
+async function ensureYtdlpFresh() {
+  if (ytdlpFreshChecked) return
+  ytdlpFreshChecked = true
+  try {
+    const info = await withTimeout(Ytdlp.getVersion(), 15000, 'Таймаут проверки версии yt-dlp')
+    const version = String(info?.version || '')
+    if (!isYtdlpVersionOld(version)) return
+    console.log('[ytdlp] version old, updating', version)
+    let res = await withTimeout(Ytdlp.updateYtDlp({ channel: 'STABLE' }), 180000, 'Таймаут автообновления yt-dlp')
+    if (!res?.ok || String(res?.after || '') === version) {
+      res = await withTimeout(Ytdlp.updateYtDlp({ channel: 'NIGHTLY' }), 180000, 'Таймаут автообновления yt-dlp (NIGHTLY)')
+    }
+    console.log('[ytdlp] auto-update result', res?.before, '->', res?.after, res?.status)
+  } catch (e) {
+    console.warn('[ytdlp] auto-update failed', e?.message || e)
+  }
+}
 const isElectron = typeof window !== 'undefined' && Boolean(window.api)
 const isAndroid = !isElectron && Capacitor.getPlatform() === 'android'
 
@@ -217,10 +252,38 @@ const androidApi = {
   search: youtubeSearch,
   listFavorites: async () => syncCore.syncDataToFavoritesArray(readLocalSyncData()),
   toggleFavorite: async (track) => toggleFavorite(track),
-  resolveTrack: async () => ({ ok: false, error: 'Воспроизведение на Android будет подключено на этапе 3.' }),
+  resolveTrack: async (videoId) => {
+    const id = String(videoId || '').trim()
+    if (!/^[\w-]{11}$/.test(id)) return { ok: false, error: 'Некорректный идентификатор трека.' }
+    try {
+      await ensureYtdlpFresh()
+      const res = await withTimeout(Ytdlp.resolveTrack({ videoId: id }), 180000, 'Таймаут загрузки трека. Попробуйте ещё раз.')
+      const path = String(res?.path || '')
+      if (!res?.ok || !path) return { ok: false, error: 'yt-dlp не вернул аудиофайл.' }
+      return { ok: true, url: Capacitor.convertFileSrc(path), path }
+    } catch (error) {
+      const message = String(error?.message || error || 'Не удалось загрузить трек.')
+      return { ok: false, error: message }
+    }
+  },
   cacheStats: async () => ({ files: 0, bytes: 0, limitBytes: 0 }),
   clearCache: async () => ({ files: 0, bytes: 0, limitBytes: 0 }),
-  updateYtDlp: async () => ({ ok: false, message: 'Обновление yt-dlp будет доступно на этапе 3.' }),
+  updateYtDlp: async () => {
+    try {
+      const before = await withTimeout(Ytdlp.getVersion(), 30000, 'Таймаут получения версии yt-dlp.')
+      let result = await withTimeout(Ytdlp.updateYtDlp({ channel: 'STABLE' }), 180000, 'Таймаут обновления yt-dlp.')
+      let after = String(result?.after || '')
+      if (!after || after === String(before?.version || '')) {
+        const nightly = await withTimeout(Ytdlp.updateYtDlp({ channel: 'NIGHTLY' }), 180000, 'Таймаут обновления yt-dlp (NIGHTLY).')
+        result = { ...nightly, fallback: 'NIGHTLY' }
+        after = String(nightly?.after || after)
+      }
+      const msg = `yt-dlp: ${String(before?.version || '?')} → ${String(after || result?.after || '?')} (${String(result?.channel || 'STABLE')}${result?.fallback ? ', fallback NIGHTLY' : ''}, ${String(result?.status || 'unknown')})`
+      return { ok: Boolean(result?.ok), message: msg, before: before?.version || '', after: after || '' }
+    } catch (error) {
+      return { ok: false, message: String(error?.message || error || 'Не удалось обновить yt-dlp.') }
+    }
+  },
   pickSpotifyFile: async () => ({ ok: false, cancelled: true }),
   importSpotifyTracks: async () => ({ ok: false, error: 'Импорт Spotify на телефоне не нужен. Используйте синхронизацию.' }),
   cancelSpotifyImport: async () => ({ ok: false }),
@@ -228,7 +291,26 @@ const androidApi = {
   getSyncState,
   configureSync,
   syncNow,
-  onTrackProgress: () => () => {},
+  onTrackProgress: (callback) => {
+    let handle = null
+    let cancelled = false
+    Ytdlp.addListener('progress', (payload) => {
+      if (cancelled) return
+      const mapped = {
+        videoId: String(payload?.videoId || ''),
+        percent: Math.max(0, Math.min(100, Math.round(Number(payload?.progress) || 0))),
+        etaSeconds: Number(payload?.etaSeconds ?? -1),
+      }
+      try { callback(mapped) } catch {}
+    }).then((h) => {
+      if (cancelled) { try { h.remove() } catch {} }
+      else handle = h
+    }).catch(() => {})
+    return () => {
+      cancelled = true
+      try { handle?.remove?.() } catch {}
+    }
+  },
   onSpotifyProgress: () => () => {},
   onSyncState: (callback) => {
     const handler = (e) => callback(e.detail)
