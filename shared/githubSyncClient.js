@@ -1,4 +1,4 @@
-const syncCore = require('./favoritesSync.js')
+import * as syncCore from './favoritesSync.js'
 
 const DEFAULT_RETRY = 4
 
@@ -334,7 +334,7 @@ function createGitHubSyncClient(options = {}) {
   }
 }
 
-module.exports = {
+export {
   createGitHubSyncClient,
   encodeContent,
   decodeContent,

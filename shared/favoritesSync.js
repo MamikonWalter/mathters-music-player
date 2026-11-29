@@ -189,7 +189,7 @@ function syncDataByteSize(data) {
   return new TextEncoder().encode(text).length
 }
 
-module.exports = {
+export {
   SYNC_VERSION,
   SYNC_FILE,
   MAX_CONTENTS_API_BYTES,

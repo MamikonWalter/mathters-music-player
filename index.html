@@ -9,6 +9,40 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>Mathters</title>
+    <script>
+      (function () {
+        var pending = null;
+        function render(msg) {
+          var root = document.getElementById('root');
+          var text = String(msg || 'Ошибка загрузки').slice(0, 4000);
+          if (!root) { pending = text; return; }
+          if (root.__mathtersFatal) return;
+          root.__mathtersFatal = text;
+          root.innerHTML = '';
+          var wrap = document.createElement('div');
+          wrap.style.cssText = 'min-height:100vh;padding:24px;font:14px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;background:#111;color:#f5f5f5;';
+          var h = document.createElement('h1');
+          h.textContent = 'Mathters не удалось запустить';
+          h.style.cssText = 'margin:0 0 12px;font-size:20px;';
+          var p = document.createElement('p');
+          p.textContent = 'Ошибка загрузки интерфейса. Снимите экран или лог и передайте разработчику.';
+          p.style.cssText = 'margin:0 0 16px;color:#bbb;';
+          var pre = document.createElement('pre');
+          pre.textContent = text;
+          pre.style.cssText = 'white-space:pre-wrap;word-break:break-word;background:#1b1b1b;padding:12px;border-radius:8px;border:1px solid #333;overflow:auto;';
+          wrap.appendChild(h); wrap.appendChild(p); wrap.appendChild(pre);
+          root.appendChild(wrap);
+        }
+        window.addEventListener('error', function (e) {
+          if (e && e.target && e.target !== window) return;
+          render(e && (e.error && (e.error.stack || e.error.message) || e.message) || 'Ошибка скрипта');
+        }, true);
+        window.addEventListener('unhandledrejection', function (e) {
+          render(e && e.reason && (e.reason.stack || e.reason.message || e.reason) || 'Необработанная ошибка Promise');
+        });
+        document.addEventListener('DOMContentLoaded', function () { if (pending) render(pending); });
+      })();
+    </script>
   </head>
   <body>
     <div class="window-bar" aria-hidden="true">
