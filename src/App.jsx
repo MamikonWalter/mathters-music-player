@@ -96,7 +96,7 @@ export default function App() {
         showToast('Не удалось загрузить настройки приложения.')
       })
 
-    window.api
+    api
       .cacheStats()
       .then((stats) => {
         if (alive) setCache(stats)
