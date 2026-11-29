@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import ApiKeyGate from './components/ApiKeyGate.jsx'
+import BottomNav from './components/BottomNav.jsx'
 import HomeView from './components/HomeView.jsx'
 import PlayerBar from './components/PlayerBar.jsx'
 import Sidebar from './components/Sidebar.jsx'
@@ -7,6 +8,7 @@ import SpotifyImport from './components/SpotifyImport.jsx'
 import SyncSettings from './components/SyncSettings.jsx'
 import TrackList from './components/TrackList.jsx'
 import { BrandIcon, ImportIcon, KeyIcon, SearchIcon } from './components/Icons.jsx'
+import { api, getPlatform } from './lib/api.js'
 
 const RECENT_KEY = 'mathters:recent'
 
@@ -81,7 +83,7 @@ export default function App() {
   useEffect(() => {
     let alive = true
 
-    Promise.all([window.api.apiKeyStatus(), window.api.listFavorites(), window.api.getSyncState ? window.api.getSyncState() : Promise.resolve(null)])
+    Promise.all([api.apiKeyStatus(), api.listFavorites(), api.getSyncState ? api.getSyncState() : Promise.resolve(null)])
       .then(([keyStatus, savedFavorites, sync]) => {
         if (!alive) return
         setHasKey(Boolean(keyStatus && keyStatus.hasKey))
@@ -112,7 +114,7 @@ export default function App() {
   }, [volume])
 
   useEffect(() => {
-    const unsubscribe = window.api.onTrackProgress((payload) => {
+    const unsubscribe = api.onTrackProgress((payload) => {
       if (currentRef.current && payload.videoId === currentRef.current.id) {
         setDownloadProgress(Math.round(Number(payload.percent) || 0))
       }
@@ -121,8 +123,8 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    if (!window.api.onSyncState) return undefined
-    const unsubscribe = window.api.onSyncState((state) => {
+    if (!api.onSyncState) return undefined
+    const unsubscribe = api.onSyncState((state) => {
       if (state) setSyncState((prev) => ({ ...prev, ...state }))
     })
     return unsubscribe
@@ -144,7 +146,7 @@ export default function App() {
       setDuration(track.duration || 0)
 
       try {
-        const result = await window.api.resolveTrack(track.id)
+        const result = await api.resolveTrack(track.id)
         if (requestId !== requestRef.current) return
 
         if (!result.ok) {
@@ -160,7 +162,7 @@ export default function App() {
         await audio.play()
         if (requestId !== requestRef.current) return
         setStatus('playing')
-        window.api.cacheStats().then(setCache).catch(() => {})
+        api.cacheStats().then(setCache).catch(() => {})
       } catch (error) {
         if (requestId !== requestRef.current) return
         setStatus('error')
@@ -273,7 +275,7 @@ export default function App() {
       })
 
       try {
-        const result = await window.api.search(text)
+        const result = await api.search(text)
         if (!result.ok) {
           setResults([])
           showToast(result.error || 'Не удалось выполнить поиск.')
@@ -293,7 +295,7 @@ export default function App() {
   const toggleFavorite = useCallback(
     async (track) => {
       try {
-        const result = await window.api.toggleFavorite(track)
+        const result = await api.toggleFavorite(track)
         setFavorites(result.favorites)
         showToast(result.added ? 'Добавлено в избранное' : 'Удалено из избранного')
       } catch {
@@ -329,7 +331,7 @@ export default function App() {
   const handleKeySaved = useCallback(async () => {
     setKeyGate(false)
     try {
-      const keyStatus = await window.api.apiKeyStatus()
+      const keyStatus = await api.apiKeyStatus()
       setHasKey(Boolean(keyStatus.hasKey))
       showToast('Ключ сохранён. Можно искать музыку.')
     } catch {
@@ -342,7 +344,7 @@ export default function App() {
       return
     }
     try {
-      const stats = await window.api.clearCache()
+      const stats = await api.clearCache()
       setCache(stats)
       showToast('Кэш очищен.')
     } catch {
@@ -353,7 +355,7 @@ export default function App() {
   const handleUpdateYtdlp = useCallback(async () => {
     setUpdating(true)
     try {
-      const result = await window.api.updateYtDlp()
+      const result = await api.updateYtDlp()
       showToast(result.message || 'yt-dlp обновлён.')
     } catch {
       showToast('Не удалось обновить yt-dlp.')
@@ -363,9 +365,9 @@ export default function App() {
   }, [showToast])
 
   const handleSyncNow = useCallback(async () => {
-    if (!window.api.syncNow) return
+    if (!api.syncNow) return
     try {
-      const result = await window.api.syncNow()
+      const result = await api.syncNow()
       if (result?.state) setSyncState((prev) => ({ ...prev, ...result.state }))
       if (Array.isArray(result?.favorites)) setFavorites(result.favorites)
       if (result?.ok) showToast('Синхронизация завершена.')
@@ -376,9 +378,9 @@ export default function App() {
   }, [showToast])
 
   const handleSaveSyncConfig = useCallback(async (config) => {
-    if (!window.api.configureSync) return { ok: false, error: 'Синхронизация недоступна.' }
+    if (!api.configureSync) return { ok: false, error: 'Синхронизация недоступна.' }
     try {
-      const result = await window.api.configureSync(config)
+      const result = await api.configureSync(config)
       if (result?.state) setSyncState((prev) => ({ ...prev, ...result.state }))
       if (result?.ok) {
         showToast('Настройки синхронизации сохранены.')
@@ -502,15 +504,17 @@ export default function App() {
                 <span className="muted">
                   {favorites.length ? `${favorites.length} треков` : 'Пока ничего не сохранено'}
                 </span>
-                <button
-                  type="button"
-                  className="btn-import"
-                  onClick={() => setImportOpen(true)}
-                  title="Перенести Liked Songs из Spotify"
-                >
-                  <ImportIcon size={16} />
-                  Импорт из Spotify
-                </button>
+                {getPlatform() === 'electron' && (
+                  <button
+                    type="button"
+                    className="btn-import"
+                    onClick={() => setImportOpen(true)}
+                    title="Перенести Liked Songs из Spotify"
+                  >
+                    <ImportIcon size={16} />
+                    Импорт из Spotify
+                  </button>
+                )}
               </div>
 
               {favorites.length > 4 && (
@@ -609,6 +613,14 @@ export default function App() {
           onPrev={() => step(-1)}
           onSeek={seek}
           onVolume={setVolume}
+        />
+
+        <BottomNav
+          view={view}
+          onNavigate={setView}
+          favoritesCount={favorites.length}
+          onOpenSync={() => setSyncOpen(true)}
+          syncState={syncState}
         />
       </div>
 

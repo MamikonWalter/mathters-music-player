@@ -13,12 +13,17 @@
     "test": "node --test tests/favoritesSync.test.cjs",
     "start": "npm run build && electron .",
     "dist": "npm run build && electron-builder --win",
-    "dist:portable": "npm run build && electron-builder --win portable"
+    "dist:portable": "npm run build && electron-builder --win portable",
+    "cap:sync": "npm run build && npx cap sync",
+    "cap:android": "npm run build && npx cap sync android"
   },
   "dependencies": {
+    "@capacitor/android": "^8.0.0",
+    "@capacitor/core": "^8.0.0",
     "dotenv": "^18.0.9"
   },
   "devDependencies": {
+    "@capacitor/cli": "^8.0.0",
     "@vitejs/plugin-react": "^6.2.1",
     "concurrently": "^10.0.6",
     "electron": "^45.2.2",
