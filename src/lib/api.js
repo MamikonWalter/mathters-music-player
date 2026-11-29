@@ -1,5 +1,6 @@
 import { Capacitor, registerPlugin } from '@capacitor/core'
 import * as syncCore from '../../shared/favoritesSync.js'
+import { createGitHubSyncClient } from '../../shared/githubSyncClient.js'
 
 const SecureStore = registerPlugin('SecureStore')
 const isElectron = typeof window !== 'undefined' && Boolean(window.api)
@@ -61,28 +62,53 @@ function emitSyncState(state) {
   window.dispatchEvent(new CustomEvent('mathters:sync-state', { detail: state }))
 }
 
-async function ghFetch(url, token, options = {}) {
-  const res = await fetch(url, {
-    ...options,
-    headers: {
-      'Accept': 'application/vnd.github+json',
-      'Authorization': `Bearer ${token}`,
-      'X-GitHub-Api-Version': '2022-11-28',
-      ...(options.headers || {}),
-    },
-  })
-  const text = await res.text()
-  let json = null
-  try { json = text ? JSON.parse(text) : null } catch {}
-  return { res, json, text }
+let cachedToken = null
+let cachedTokenLoaded = false
+async function getCachedToken() {
+  if (!cachedTokenLoaded) {
+    cachedToken = String((await secureGet('githubToken')) || '').trim()
+    cachedTokenLoaded = true
+  }
+  return cachedToken
+}
+function clearTokenCache() { cachedToken = null; cachedTokenLoaded = false }
+
+const syncClient = createGitHubSyncClient({
+  fetch: (...args) => fetch(...args),
+  readLocal: readLocalSyncData,
+  writeLocal: writeLocalSyncData,
+  getMeta: readSyncMeta,
+  writeMeta: writeSyncMeta,
+  getConfig: () => {
+    const meta = readSyncMeta()
+    return {
+      owner: String(meta.owner || '').trim(),
+      repo: String(meta.repo || '').trim(),
+      token: String(cachedToken || '').trim(),
+    }
+  },
+  emitState: emitSyncState,
+  now: () => Date.now(),
+})
+
+function clearStaleSyncingMeta() {
+  const meta = readSyncMeta()
+  if (meta.syncing) writeSyncMeta({ ...meta, syncing: false })
 }
 
-function b64encode(text) { return btoa(unescape(encodeURIComponent(text))) }
-function b64decode(b64) { return decodeURIComponent(escape(atob(String(b64 || '').replace(/\n/g, '')))) }
+clearStaleSyncingMeta()
+getCachedToken().catch(() => {})
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => {
+    const meta = readSyncMeta()
+    if (meta.dirty) getCachedToken().then(() => syncClient.schedulePush(1000)).catch(() => {})
+  })
+}
 
 async function getSyncConfig() {
   const meta = readSyncMeta()
-  const token = await secureGet('githubToken')
+  const token = await getCachedToken()
   return {
     owner: String(meta.owner || '').trim(),
     repo: String(meta.repo || '').trim(),
@@ -90,24 +116,9 @@ async function getSyncConfig() {
   }
 }
 
-function getSyncStateSync(metaOverride, tokenPresent) {
-  const meta = metaOverride || readSyncMeta()
-  return {
-    configured: Boolean(String(meta.owner || '').trim() && String(meta.repo || '').trim() && tokenPresent),
-    syncing: Boolean(meta.syncing),
-    dirty: Boolean(meta.dirty),
-    lastSyncAt: meta.lastSyncAt || null,
-    lastError: meta.lastError || '',
-    owner: String(meta.owner || '').trim(),
-    repo: String(meta.repo || '').trim(),
-    hasToken: Boolean(tokenPresent),
-    file: syncCore.SYNC_FILE,
-  }
-}
-
 async function getSyncState() {
-  const cfg = await getSyncConfig()
-  return getSyncStateSync(readSyncMeta(), Boolean(cfg.token))
+  await getCachedToken()
+  return syncClient.getState()
 }
 
 async function configureSync(config) {
@@ -115,86 +126,24 @@ async function configureSync(config) {
   const owner = String(config?.owner || '').trim()
   const repo = String(config?.repo || '').trim()
   const token = config?.token
-  if (token !== undefined) await secureSet('githubToken', String(token).trim())
+  if (token !== undefined) {
+    const nextToken = String(token || '').trim()
+    await secureSet('githubToken', nextToken)
+    cachedToken = nextToken
+    cachedTokenLoaded = true
+  } else {
+    await getCachedToken()
+  }
   const nextMeta = { ...meta, owner, repo, lastError: '' }
   writeSyncMeta(nextMeta)
-  const state = await getSyncState()
+  const state = syncClient.getState(nextMeta, { owner, repo, token: cachedToken || '' })
   emitSyncState(state)
   return { ok: true, state }
 }
 
-async function syncNow() {
-  const cfg = await getSyncConfig()
-  const meta = readSyncMeta()
-  if (!cfg.owner || !cfg.repo || !cfg.token) {
-    const err = 'Синхронизация не настроена: укажите owner, repo и токен.'
-    writeSyncMeta({ ...meta, lastError: err })
-    const state = await getSyncState()
-    emitSyncState(state)
-    return { ok: false, error: err, state, favorites: syncCore.syncDataToFavoritesArray(readLocalSyncData()) }
-  }
-  if (meta.syncing) {
-    const state = await getSyncState()
-    return { ok: false, error: 'Синхронизация уже выполняется.', state, favorites: syncCore.syncDataToFavoritesArray(readLocalSyncData()) }
-  }
-  writeSyncMeta({ ...meta, syncing: true, lastError: '' })
-  emitSyncState(await getSyncState())
-  try {
-    const base = `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}`
-    let remoteData = syncCore.emptySyncData()
-    let sha = null
-    // read remote
-    const getRes = await ghFetch(`${base}/contents/${encodeURIComponent(syncCore.SYNC_FILE)}`, cfg.token)
-    if (getRes.res.status === 404) {
-      remoteData = syncCore.emptySyncData()
-    } else if (!getRes.res.ok) {
-      throw new Error(`Ошибка чтения GitHub (${getRes.res.status}).`)
-    } else {
-      sha = getRes.json?.sha || null
-      if (getRes.json?.content && getRes.json?.encoding === 'base64') {
-        remoteData = syncCore.normalizeSyncData(JSON.parse(b64decode(getRes.json.content)))
-      } else if (getRes.json?.sha) {
-        const blob = await ghFetch(`${base}/git/blobs/${encodeURIComponent(getRes.json.sha)}`, cfg.token)
-        if (!blob.res.ok) throw new Error(`Ошибка чтения blob GitHub (${blob.res.status}).`)
-        remoteData = syncCore.normalizeSyncData(JSON.parse(b64decode(blob.json?.content || '')))
-      } else {
-        throw new Error('Неожиданный ответ GitHub.')
-      }
-    }
-
-    let local = readLocalSyncData()
-    let merged = syncCore.mergeSyncData(local, remoteData)
-    writeLocalSyncData(merged)
-
-    const mergedText = syncCore.serializeSyncData(merged)
-    const remoteText = getRes.res.status === 404 ? null : syncCore.serializeSyncData(remoteData)
-    if (remoteText !== mergedText) {
-      const body = { message: 'sync: update favorites', content: b64encode(mergedText) }
-      if (sha) body.sha = sha
-      const putRes = await ghFetch(`${base}/contents/${encodeURIComponent(syncCore.SYNC_FILE)}`, cfg.token, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      })
-      if (putRes.res.status === 409 || putRes.res.status === 422) {
-        // one simple retry
-        return await syncNow()
-      }
-      if (!putRes.res.ok) throw new Error(`Ошибка записи GitHub (${putRes.res.status}).`)
-    }
-
-    const nextMeta = { ...readSyncMeta(), syncing: false, dirty: false, lastSyncAt: new Date().toISOString(), lastError: '' }
-    writeSyncMeta(nextMeta)
-    const state = await getSyncState()
-    emitSyncState(state)
-    return { ok: true, state, favorites: syncCore.syncDataToFavoritesArray(merged) }
-  } catch (error) {
-    const nextMeta = { ...readSyncMeta(), syncing: false, lastError: String(error?.message || 'Ошибка синхронизации.') }
-    writeSyncMeta(nextMeta)
-    const state = await getSyncState()
-    emitSyncState(state)
-    return { ok: false, error: nextMeta.lastError, state, favorites: syncCore.syncDataToFavoritesArray(readLocalSyncData()) }
-  }
+async function syncNow(options = {}) {
+  await getCachedToken()
+  return syncClient.syncNow(options)
 }
 
 function toggleFavorite(track) {
@@ -202,9 +151,11 @@ function toggleFavorite(track) {
   if (!t) return { favorites: syncCore.syncDataToFavoritesArray(readLocalSyncData()), added: false }
   const result = syncCore.applyToggle(readLocalSyncData(), t, Date.now())
   writeLocalSyncData(result.data)
-  const meta = readSyncMeta(); meta.dirty = true; meta.lastError = ''; writeSyncMeta(meta)
-  getSyncState().then(emitSyncState)
-  setTimeout(() => { syncNow().catch(() => {}) }, 4000)
+  syncClient.markDirty()
+  getCachedToken().then(() => {
+    emitSyncState(syncClient.getState())
+    syncClient.schedulePush(4000)
+  }).catch(() => { syncClient.schedulePush(4000) })
   return { favorites: syncCore.syncDataToFavoritesArray(result.data), added: result.added }
 }
 
