@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import ApiKeyGate from './components/ApiKeyGate.jsx'
 import BottomNav from './components/BottomNav.jsx'
 import HomeView from './components/HomeView.jsx'
+import MobileCachePanel from './components/MobileCachePanel.jsx'
 import PlayerBar from './components/PlayerBar.jsx'
 import Sidebar from './components/Sidebar.jsx'
 import SpotifyImport from './components/SpotifyImport.jsx'
@@ -61,6 +62,7 @@ export default function App() {
 
   const [toast, setToast] = useState('')
   const [cache, setCache] = useState({ files: 0, bytes: 0, limitBytes: 0 })
+  const [ytDlpVersion, setYtDlpVersion] = useState('')
   const [updating, setUpdating] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
   const [syncOpen, setSyncOpen] = useState(false)
@@ -84,12 +86,18 @@ export default function App() {
   useEffect(() => {
     let alive = true
 
-    Promise.all([api.apiKeyStatus(), api.listFavorites(), api.getSyncState ? api.getSyncState() : Promise.resolve(null)])
-      .then(([keyStatus, savedFavorites, sync]) => {
+    Promise.all([
+      api.apiKeyStatus(),
+      api.listFavorites(),
+      api.getSyncState ? api.getSyncState() : Promise.resolve(null),
+      api.getYtDlpVersion ? api.getYtDlpVersion() : Promise.resolve(null),
+    ])
+      .then(([keyStatus, savedFavorites, sync, version]) => {
         if (!alive) return
         setHasKey(Boolean(keyStatus && keyStatus.hasKey))
         setFavorites(Array.isArray(savedFavorites) ? savedFavorites : [])
         if (sync) setSyncState((prev) => ({ ...prev, ...sync }))
+        if (version?.version) setYtDlpVersion(String(version.version))
       })
       .catch(() => {
         if (!alive) return
@@ -363,11 +371,23 @@ export default function App() {
     setUpdating(true)
     try {
       const result = await api.updateYtDlp()
+      if (result?.version) setYtDlpVersion(String(result.version))
       showToast(result.message || 'yt-dlp обновлён.')
     } catch {
       showToast('Не удалось обновить yt-dlp.')
     } finally {
       setUpdating(false)
+    }
+  }, [showToast])
+
+  const handleSetCacheLimit = useCallback(async (limitBytes) => {
+    if (!api.setCacheLimit) return
+    try {
+      const stats = await api.setCacheLimit(limitBytes)
+      if (stats) setCache(stats)
+      showToast('Лимит кэша обновлён.')
+    } catch {
+      showToast('Не удалось изменить лимит кэша.')
     }
   }, [showToast])
 
@@ -449,6 +469,7 @@ export default function App() {
           onClearCache={handleClearCache}
           onUpdateYtdlp={handleUpdateYtdlp}
           updating={updating}
+          ytDlpVersion={ytDlpVersion}
           onChangeKey={() => setKeyGate(true)}
           onSearch={runSearch}
           syncState={syncState}
@@ -457,6 +478,16 @@ export default function App() {
         />
 
         <main className="main">
+          {ready && getPlatform() === 'android' && (
+            <MobileCachePanel
+              cache={cache}
+              onClearCache={handleClearCache}
+              onUpdateYtDlp={handleUpdateYtdlp}
+              onSetCacheLimit={handleSetCacheLimit}
+              updating={updating}
+              ytDlpVersion={ytDlpVersion}
+            />
+          )}
           {ready && (
             <header className="topbar">
               <form

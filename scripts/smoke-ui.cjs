@@ -34,7 +34,7 @@ async function waitForPage(timeoutMs = 30000) {
 function cdpEvaluate(wsUrl, expression, timeoutMs = 15000) {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(wsUrl)
-    const timer = setTimeout(() => { try { ws.close() } catch {}; reject(new Error('CDP timeout')) }, timeoutMs)
+    const timer = setTimeout(() => { try { ws.terminate() } catch {}; reject(new Error('CDP timeout')) }, timeoutMs)
     ws.addEventListener('open', () => {
       ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, returnByValue: true, awaitPromise: true } }))
     })
@@ -43,10 +43,10 @@ function cdpEvaluate(wsUrl, expression, timeoutMs = 15000) {
         const msg = JSON.parse(String(event.data))
         if (msg.id !== 1) return
         clearTimeout(timer)
-        try { ws.close() } catch {}
+        try { ws.terminate() } catch {}
         if (msg.error) reject(new Error(msg.error.message || 'CDP error'))
         else resolve(msg.result?.result?.value)
-      } catch (e) { clearTimeout(timer); try { ws.close() } catch {}; reject(e) }
+      } catch (e) { clearTimeout(timer); try { ws.terminate() } catch {}; reject(e) }
     })
     ws.addEventListener('error', () => { clearTimeout(timer); reject(new Error('CDP websocket error')) })
   })
@@ -75,7 +75,7 @@ async function main() {
           title: document.title,
           hasRoot: !!root,
           text: text.slice(0, 500),
-          hasFatal: !!root?.__mathtersFatal,
+          hasFatal: !!root?.__mathtersFatal || /не удалось запустить|ошибка интерфейса|ReferenceError|TypeError/i.test(text),
           ready: text.includes('Mathters') || text.includes('Подключите YouTube API') || text.includes('Главная') || text.includes('Поиск'),
         };
       })()`)
@@ -98,7 +98,7 @@ async function main() {
     try { fs.rmSync(userDataDir, { recursive: true, force: true }) } catch {}
   }
 
-  process.exit(exitCode)
+  process.exitCode = exitCode
 }
 
-main().catch((e) => { console.error(e); process.exit(1) })
+main().catch((e) => { console.error(e); process.exitCode = 1 })

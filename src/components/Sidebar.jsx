@@ -20,6 +20,7 @@ export default function Sidebar({
   onClearCache,
   onUpdateYtdlp,
   updating,
+  ytDlpVersion,
   onChangeKey,
   onSearch,
   syncState,
@@ -107,15 +108,15 @@ export default function Sidebar({
         </div>
 
         <div className="side-links">
-          <span title="Кэш ограничен 300 МБ: самые старые треки удаляются автоматически">
+          <span title="Самые старые треки удаляются автоматически">
             Кэш {formatBytes(cache.bytes)}
             {cache.limitBytes ? ` / ${formatBytes(cache.limitBytes)}` : ''}
           </span>
           <button type="button" className="link-btn" onClick={onClearCache} disabled={!cache.files}>
             очистить
           </button>
-          <button type="button" className="link-btn" onClick={onUpdateYtdlp} disabled={updating}>
-            {updating ? 'обновляю…' : 'yt-dlp'}
+          <button type="button" className="link-btn" onClick={onUpdateYtdlp} disabled={updating} title={ytDlpVersion ? `Версия: ${ytDlpVersion}` : ''}>
+            {updating ? 'обновляю…' : `yt-dlp${ytDlpVersion ? ` ${ytDlpVersion}` : ''}`}
           </button>
         </div>
       </div>

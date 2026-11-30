@@ -14,6 +14,8 @@ function withTimeout(promise, ms, message) {
 }
 
 let ytdlpFreshChecked = false
+let ytdlpVersion = ''
+let ytdlpUpdateFailed = false
 function isYtdlpVersionOld(version) {
   const m = String(version || '').match(/^(\d{4})\.(\d{2})\.(\d{2})/)
   if (!m) return true
@@ -22,20 +24,24 @@ function isYtdlpVersionOld(version) {
   return (Date.now() - t) > 60 * 24 * 60 * 60 * 1000
 }
 async function ensureYtdlpFresh() {
-  if (ytdlpFreshChecked) return
+  // Автообновление — best effort: при любом сбое загрузка трека продолжается.
+  if (ytdlpFreshChecked || ytdlpUpdateFailed) return
   ytdlpFreshChecked = true
   try {
     const info = await withTimeout(Ytdlp.getVersion(), 15000, 'Таймаут проверки версии yt-dlp')
     const version = String(info?.version || '')
+    ytdlpVersion = version
     if (!isYtdlpVersionOld(version)) return
     console.log('[ytdlp] version old, updating', version)
     let res = await withTimeout(Ytdlp.updateYtDlp({ channel: 'STABLE' }), 180000, 'Таймаут автообновления yt-dlp')
     if (!res?.ok || String(res?.after || '') === version) {
       res = await withTimeout(Ytdlp.updateYtDlp({ channel: 'NIGHTLY' }), 180000, 'Таймаут автообновления yt-dlp (NIGHTLY)')
     }
+    ytdlpVersion = String(res?.after || version)
     console.log('[ytdlp] auto-update result', res?.before, '->', res?.after, res?.status)
   } catch (e) {
-    console.warn('[ytdlp] auto-update failed', e?.message || e)
+    ytdlpUpdateFailed = true
+    console.warn('[ytdlp] auto-update failed, continuing playback', e?.message || e)
   }
 }
 const isElectron = typeof window !== 'undefined' && Boolean(window.api)
@@ -256,18 +262,42 @@ const androidApi = {
     const id = String(videoId || '').trim()
     if (!/^[\w-]{11}$/.test(id)) return { ok: false, error: 'Некорректный идентификатор трека.' }
     try {
-      await ensureYtdlpFresh()
+      // Уже скачанный трек играет из кэша без проверки/обновления yt-dlp и без сети.
+      let cached = false
+      try {
+        const check = await withTimeout(Ytdlp.isCached({ videoId: id }), 10000, 'Таймаут проверки кэша.')
+        cached = Boolean(check?.cached)
+      } catch {
+        // Если проверить кэш не удалось, продолжаем обычную загрузку.
+      }
+      if (!cached) await ensureYtdlpFresh()
       const res = await withTimeout(Ytdlp.resolveTrack({ videoId: id }), 180000, 'Таймаут загрузки трека. Попробуйте ещё раз.')
       const path = String(res?.path || '')
       if (!res?.ok || !path) return { ok: false, error: 'yt-dlp не вернул аудиофайл.' }
-      return { ok: true, url: Capacitor.convertFileSrc(path), path }
+      return { ok: true, url: Capacitor.convertFileSrc(path), path, cached }
     } catch (error) {
       const message = String(error?.message || error || 'Не удалось загрузить трек.')
       return { ok: false, error: message }
     }
   },
-  cacheStats: async () => ({ files: 0, bytes: 0, limitBytes: 0 }),
-  clearCache: async () => ({ files: 0, bytes: 0, limitBytes: 0 }),
+  cacheStats: async () => {
+    try {
+      const stats = await withTimeout(Ytdlp.cacheStats(), 15000, 'Таймаут получения размера кэша.')
+      return { files: Number(stats?.files || 0), bytes: Number(stats?.bytes || 0), limitBytes: Number(stats?.limitBytes || 0) }
+    } catch {
+      return { files: 0, bytes: 0, limitBytes: 0 }
+    }
+  },
+  clearCache: async () => {
+    const stats = await withTimeout(Ytdlp.clearCache(), 30000, 'Таймаут очистки кэша.')
+    return { files: Number(stats?.files || 0), bytes: Number(stats?.bytes || 0), limitBytes: Number(stats?.limitBytes || 0) }
+  },
+  setCacheLimit: async (limitBytes) => {
+    const value = Number(limitBytes)
+    if (!Number.isFinite(value) || value <= 0) return { ok: false, message: 'Некорректный лимит кэша.' }
+    const stats = await withTimeout(Ytdlp.setCacheLimit({ limitBytes: Math.round(value) }), 30000, 'Таймаут изменения лимита кэша.')
+    return { ok: true, files: Number(stats?.files || 0), bytes: Number(stats?.bytes || 0), limitBytes: Number(stats?.limitBytes || 0) }
+  },
   updateYtDlp: async () => {
     try {
       const before = await withTimeout(Ytdlp.getVersion(), 30000, 'Таймаут получения версии yt-dlp.')
@@ -278,10 +308,22 @@ const androidApi = {
         result = { ...nightly, fallback: 'NIGHTLY' }
         after = String(nightly?.after || after)
       }
-      const msg = `yt-dlp: ${String(before?.version || '?')} → ${String(after || result?.after || '?')} (${String(result?.channel || 'STABLE')}${result?.fallback ? ', fallback NIGHTLY' : ''}, ${String(result?.status || 'unknown')})`
-      return { ok: Boolean(result?.ok), message: msg, before: before?.version || '', after: after || '' }
+      ytdlpVersion = after || String(before?.version || '')
+      ytdlpUpdateFailed = false
+      const msg = `yt-dlp ${String(before?.version || '?')} → ${String(after || result?.after || '?')}`
+      return { ok: Boolean(result?.ok), message: msg, before: before?.version || '', after: after || '', version: ytdlpVersion }
     } catch (error) {
-      return { ok: false, message: String(error?.message || error || 'Не удалось обновить yt-dlp.') }
+      ytdlpUpdateFailed = true
+      return { ok: false, message: String(error?.message || error || 'Не удалось обновить yt-dlp.'), version: ytdlpVersion }
+    }
+  },
+  getYtDlpVersion: async () => {
+    try {
+      const info = await withTimeout(Ytdlp.getVersion(), 15000, 'Таймаут получения версии yt-dlp.')
+      ytdlpVersion = String(info?.version || '')
+      return { ok: true, version: ytdlpVersion }
+    } catch {
+      return { ok: false, version: ytdlpVersion }
     }
   },
   pickSpotifyFile: async () => ({ ok: false, cancelled: true }),
