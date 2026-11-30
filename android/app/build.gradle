@@ -1,5 +1,25 @@
 apply plugin: 'com.android.application'
 
+// Секреты подписи лежат вне репозитория. Путь к файлу передаётся через MATHTERS_SIGNING_PROPERTIES.
+def signingPropertiesPath = System.getenv('MATHTERS_SIGNING_PROPERTIES')
+def signingProperties = null
+if (signingPropertiesPath) {
+    def signingPropertiesFile = file(signingPropertiesPath)
+    if (!signingPropertiesFile.exists()) {
+        throw new GradleException("MATHTERS_SIGNING_PROPERTIES points to a missing file: ${signingPropertiesFile}")
+    }
+    signingProperties = new Properties()
+    signingPropertiesFile.withInputStream { signingProperties.load(it) }
+    ['storeFile', 'storePassword', 'keyAlias', 'keyPassword'].each { key ->
+        if (!signingProperties.getProperty(key)) {
+            throw new GradleException("Missing ${key} in ${signingPropertiesFile}")
+        }
+    }
+}
+if (signingProperties == null && gradle.startParameter.taskNames.any { it.toLowerCase().contains('release') }) {
+    throw new GradleException('Set MATHTERS_SIGNING_PROPERTIES to a signing.properties file outside the repository before building a release APK.')
+}
+
 android {
     namespace = "com.mathters.music"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -7,7 +27,7 @@ android {
         applicationId "com.mathters.music"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
+        versionCode 2
         versionName "1.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         ndk {
@@ -19,10 +39,23 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    signingConfigs {
+        release {
+            if (signingProperties != null) {
+                storeFile file(signingProperties.getProperty('storeFile'))
+                storePassword signingProperties.getProperty('storePassword')
+                keyAlias signingProperties.getProperty('keyAlias')
+                keyPassword signingProperties.getProperty('keyPassword')
+            }
+        }
+    }
     buildTypes {
         release {
+            // Capacitor, Media3, yt-dlp и плагины активно используют reflection/JNI —
+            // оставляем R8 выключенным, чтобы не ломать мост и нативные библиотеки.
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            if (signingProperties != null) signingConfig signingConfigs.release
         }
     }
     packaging {
