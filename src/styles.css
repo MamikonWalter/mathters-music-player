@@ -1187,11 +1187,13 @@ button:disabled {
   background: var(--surface-hover);
 }
 
-.player-ctrl.main {
+.player-ctrl.main,
+.player-ctrl.primary {
   color: var(--text);
 }
 
-.player-ctrl.main svg {
+.player-ctrl.main svg,
+.player-ctrl.primary svg {
   display: block;
 }
 
@@ -1930,3 +1932,34 @@ input[type='range']:disabled {
   .import-card { padding: 18px; border-radius: 16px; max-height: calc(100vh - 24px); }
   .gate-card { padding: 24px 18px; }
 }
+
+/* Android: плеер без регулятора громкости, track/controls/seek отдельными строками. */
+.player-android {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas:
+    "track"
+    "controls"
+    "seek";
+  gap: 10px;
+  padding: 10px 14px calc(10px + env(safe-area-inset-bottom, 0px));
+}
+.player-android .player-track { grid-area: track; min-width: 0; }
+.player-android .player-center { display: contents; }
+.player-android .player-controls {
+  grid-area: controls;
+  justify-self: center;
+  justify-content: center;
+}
+.player-android .player-seek {
+  grid-area: seek;
+  max-width: none;
+  width: 100%;
+}
+.player-android .player-right { display: none; }
+.player-android .player-title,
+.player-android .player-sub {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+}
+.player-android .player-ctrl.primary { padding: 0; line-height: 0; }

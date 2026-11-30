@@ -20,6 +20,7 @@ export default function PlayerBar({
   onPrev,
   onSeek,
   onVolume,
+  isAndroid = false,
 }) {
   const [seeking, setSeeking] = useState(false)
   const [seekValue, setSeekValue] = useState(0)
@@ -30,7 +31,7 @@ export default function PlayerBar({
   const loading = status === 'loading'
 
   return (
-    <footer className="player">
+    <footer className={isAndroid ? 'player player-android' : 'player'}>
       <div className="player-track">
         <span className="player-art">
           {track ? (
@@ -85,7 +86,7 @@ export default function PlayerBar({
           </button>
           <button
             type="button"
-            className="player-ctrl main"
+            className={isAndroid ? 'player-ctrl primary' : 'player-ctrl main'}
             onClick={onTogglePlay}
             disabled={!track || loading}
             title={status === 'playing' ? 'Пауза' : 'Играть'}
@@ -138,20 +139,22 @@ export default function PlayerBar({
         </div>
       </div>
 
-      <div className="player-right">
-        <VolumeIcon size={17} />
-        <input
-          type="range"
-          min="0"
-          max="1"
-          step="0.01"
-          value={volume}
-          style={{ '--p': `${Math.round(volume * 100)}%` }}
-          onChange={(event) => onVolume(Number(event.target.value))}
-          title="Громкость"
-          aria-label="Громкость"
-        />
-      </div>
+      {!isAndroid && (
+        <div className="player-right">
+          <VolumeIcon size={17} />
+          <input
+            type="range"
+            min="0"
+            max="1"
+            step="0.01"
+            value={volume}
+            style={{ '--p': `${Math.round(volume * 100)}%` }}
+            onChange={(event) => onVolume(Number(event.target.value))}
+            title="Громкость"
+            aria-label="Громкость"
+          />
+        </div>
+      )}
     </footer>
   )
 }

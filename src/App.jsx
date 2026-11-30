@@ -24,6 +24,7 @@ function readRecent() {
 }
 
 export default function App() {
+  const isAndroid = getPlatform() === 'android'
   const [hasKey, setHasKey] = useState(null)
   const [keyGate, setKeyGate] = useState(false)
   const [view, setView] = useState('home')
@@ -45,6 +46,8 @@ export default function App() {
   const [currentTime, setCurrentTime] = useState(0)
   const [duration, setDuration] = useState(0)
   const [volume, setVolume] = useState(() => {
+    // На Android громкость регулируется только кнопками телефона.
+    if (isAndroid) return 1
     const saved = Number(localStorage.getItem('mathters:volume'))
     // Ноль сохраняется скрытым мобильным регулятором и выглядит как «нет звука».
     return Number.isFinite(saved) && saved > 0 && saved <= 1 ? saved : 0.8
@@ -118,6 +121,13 @@ export default function App() {
   }, [showToast])
 
   useEffect(() => {
+    if (isAndroid) {
+      if (audioRef.current) {
+        audioRef.current.volume = 1
+        audioRef.current.muted = false
+      }
+      return
+    }
     // Не сохраняем ноль как «обычную» громкость: на телефоне это выглядит как отсутствие звука.
     const storedVolume = volume > 0 ? volume : 0.8
     localStorage.setItem('mathters:volume', String(storedVolume))
@@ -125,7 +135,7 @@ export default function App() {
       audioRef.current.volume = storedVolume
       audioRef.current.muted = false
     }
-  }, [volume])
+  }, [volume, isAndroid])
 
   useEffect(() => {
     const unsubscribe = api.onTrackProgress((payload) => {
@@ -172,7 +182,7 @@ export default function App() {
         const audio = audioRef.current
         if (!audio) return
         audio.src = result.url
-        audio.volume = volume > 0 ? volume : 0.8
+        audio.volume = isAndroid ? 1 : volume > 0 ? volume : 0.8
         audio.muted = false
         await audio.play()
         if (requestId !== requestRef.current) return
@@ -184,7 +194,7 @@ export default function App() {
         showToast('Ошибка воспроизведения: ' + (error && error.message ? error.message : 'неизвестная ошибка'))
       }
     },
-    [showToast, volume],
+    [showToast, volume, isAndroid],
   )
 
   const togglePlay = useCallback(() => {
@@ -651,6 +661,7 @@ export default function App() {
           onPrev={() => step(-1)}
           onSeek={seek}
           onVolume={setVolume}
+          isAndroid={isAndroid}
         />
 
         <BottomNav
