@@ -8,6 +8,8 @@ import android.util.Log;
 import com.getcapacitor.JSObject;
 import com.yausername.ffmpeg.FFmpeg;
 import com.yausername.youtubedl_android.YoutubeDL;
+import com.yausername.youtubedl_android.YoutubeDL.UpdateChannel;
+import com.yausername.youtubedl_android.YoutubeDL.UpdateStatus;
 import com.yausername.youtubedl_android.YoutubeDLRequest;
 import com.yausername.youtubedl_android.YoutubeDLResponse;
 
@@ -16,10 +18,14 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Calendar;
 import java.util.Set;
+import java.util.TimeZone;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import kotlin.Unit;
 import kotlin.jvm.functions.Function3;
@@ -29,7 +35,10 @@ public final class AudioCache {
     private static final String TAG = "AudioCache";
     private static final String PREFS = "mathters_ytdlp";
     private static final String KEY_LIMIT = "cacheLimitBytes";
+    private static final String KEY_FRESH_CHECK_MS = "lastYtdlpFreshCheckMs";
+    private static final String KEY_FRESH_VERSION = "lastYtdlpFreshVersion";
     private static final long DEFAULT_CACHE_LIMIT = 1024L * 1024L * 1024L;
+    private static final long FRESH_MAX_AGE_MS = 60L * 24L * 60L * 60L * 1000L;
     private static final Set<String> ACTIVE_DOWNLOADS = ConcurrentHashMap.newKeySet();
     private static final CopyOnWriteArrayList<ProgressListener> LISTENERS = new CopyOnWriteArrayList<>();
 
@@ -37,6 +46,10 @@ public final class AudioCache {
     private static final AtomicBoolean INITIALIZING = new AtomicBoolean(false);
     private static volatile String INIT_ERROR = null;
     private static volatile Context APP_CONTEXT = null;
+
+    private static final Object FRESH_LOCK = new Object();
+    private static boolean FRESH_OK = false;
+    private static volatile String FRESH_ERROR = null;
 
     private AudioCache() {}
 
@@ -95,6 +108,98 @@ public final class AudioCache {
         }
         if (!INITIALIZED.get()) {
             throw new Exception(INIT_ERROR != null ? INIT_ERROR : "youtubedl-android не инициализирован");
+        }
+    }
+
+    /** Сбрасывает кэш проверки: ручное обновление из UI должно учитываться нативным плеером. */
+    public static void resetFreshState() {
+        synchronized (FRESH_LOCK) {
+            FRESH_OK = false;
+            FRESH_ERROR = null;
+            try {
+                prefs().edit().remove(KEY_FRESH_CHECK_MS).remove(KEY_FRESH_VERSION).apply();
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private static String ytdlpVersion(Context ctx) {
+        try {
+            String version = YoutubeDL.getInstance().version(ctx);
+            return version == null ? "" : version.trim();
+        } catch (Throwable e) {
+            return "";
+        }
+    }
+
+    private static boolean isOldYtdlpVersion(String version) {
+        Matcher m = Pattern.compile("^(\\d{4})\\.(\\d{2})\\.(\\d{2})").matcher(version == null ? "" : version);
+        if (!m.find()) return true;
+        try {
+            Calendar calendar = Calendar.getInstance(TimeZone.getTimeZone("UTC"));
+            calendar.clear();
+            calendar.set(Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2)) - 1, Integer.parseInt(m.group(3)));
+            long timestamp = calendar.getTimeInMillis();
+            return timestamp <= 0 || System.currentTimeMillis() - timestamp > FRESH_MAX_AGE_MS;
+        } catch (Throwable e) {
+            return true;
+        }
+    }
+
+    private static UpdateChannel updateChannel(String name) {
+        if ("NIGHTLY".equals(name)) {
+            return new UpdateChannel("https://api.github.com/repos/yt-dlp/yt-dlp-nightly-builds/releases/latest");
+        }
+        return new UpdateChannel("https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest");
+    }
+
+    private static void markFresh(String version) {
+        FRESH_OK = true;
+        FRESH_ERROR = null;
+        try {
+            prefs().edit()
+                    .putLong(KEY_FRESH_CHECK_MS, System.currentTimeMillis())
+                    .putString(KEY_FRESH_VERSION, version == null ? "" : version)
+                    .apply();
+        } catch (Throwable ignored) {}
+    }
+
+    /**
+     * Проверяет и при необходимости обновляет yt-dlp перед любой загрузкой из YouTube.
+     * Вызывается только с фонового потока: обновление может занять до нескольких минут.
+     */
+    public static void ensureYtdlpFresh() throws Exception {
+        if (FRESH_OK) return;
+        synchronized (FRESH_LOCK) {
+            if (FRESH_OK) return;
+            Context ctx = context();
+            String before = ytdlpVersion(ctx);
+            if (!isOldYtdlpVersion(before)) {
+                markFresh(before);
+                return;
+            }
+            Log.i(TAG, "yt-dlp version is old (" + (before.isEmpty() ? "unknown" : before) + "), updating from native layer");
+            Throwable lastFailure = null;
+            String[] channels = {"STABLE", "NIGHTLY"};
+            for (String channel : channels) {
+                try {
+                    UpdateStatus status = YoutubeDL.getInstance().updateYoutubeDL(ctx, updateChannel(channel));
+                    String after = ytdlpVersion(ctx);
+                    Log.i(TAG, "yt-dlp update via " + channel + ": " + before + " -> "
+                            + (after.isEmpty() ? "?" : after) + " (" + status + ")");
+                    if (!isOldYtdlpVersion(after)) {
+                        markFresh(after);
+                        return;
+                    }
+                    lastFailure = new Exception("после обновления (" + channel + ") версия всё ещё устарела: "
+                            + (after.isEmpty() ? "неизвестна" : after));
+                } catch (Throwable e) {
+                    lastFailure = e;
+                    Log.w(TAG, "yt-dlp update via " + channel + " failed", e);
+                }
+            }
+            FRESH_ERROR = safeMsg(lastFailure);
+            throw new Exception("yt-dlp устарел (" + (before.isEmpty() ? "версия неизвестна" : before)
+                    + ") и не обновился: " + FRESH_ERROR);
         }
     }
 
@@ -260,6 +365,8 @@ public final class AudioCache {
         try {
             if (wakeLock != null) wakeLock.acquire(10 * 60 * 1000L);
             ensureInit();
+            // Только для незакешированных треков: кэш играет без сети и без проверки версии.
+            ensureYtdlpFresh();
             File dir = audioDir();
             String outTpl = new File(dir, videoId + ".%(ext)s").getAbsolutePath();
             YoutubeDLRequest request = new YoutubeDLRequest("https://www.youtube.com/watch?v=" + videoId);

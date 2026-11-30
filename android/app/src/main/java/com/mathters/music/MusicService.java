@@ -1,6 +1,9 @@
 package com.mathters.music;
 
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
@@ -16,11 +19,14 @@ import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.session.DefaultMediaNotificationProvider;
 import androidx.media3.session.MediaSession;
 import androidx.media3.session.MediaSessionService;
 import androidx.media3.session.SessionCommand;
 import androidx.media3.session.SessionCommands;
 import androidx.media3.session.SessionResult;
+
+import androidx.core.app.NotificationCompat;
 
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
@@ -40,6 +46,9 @@ import java.util.concurrent.Executors;
 /** Фоновый плеер: очередь, shuffle/repeat и скачивание живут здесь, а не в WebView. */
 public class MusicService extends MediaSessionService {
     private static final String TAG = "MusicService";
+    private static final String ERROR_CHANNEL_ID = "mathters_errors";
+    private static final int ERROR_NOTIFICATION_ID = 1002;
+    private static final int MAX_CONSECUTIVE_FAILURES = 3;
 
     public static final String ACTION_PLAY_QUEUE = "com.mathters.music.PLAY_QUEUE";
     public static final String ACTION_PAUSE = "com.mathters.music.PAUSE";
@@ -71,6 +80,9 @@ public class MusicService extends MediaSessionService {
     private ExoPlayer player;
     private Player queuePlayer;
     private MediaSession session;
+    private PendingIntent openIntent;
+    private NotificationManager notificationManager;
+    private int consecutiveFailures = 0;
     private List<Track> queue = new ArrayList<>();
     private List<Integer> order = new ArrayList<>();
     private int position = 0;
@@ -89,6 +101,10 @@ public class MusicService extends MediaSessionService {
         AudioCache.init(getApplicationContext());
         status = "";
         lastError = "";
+        consecutiveFailures = 0;
+        notificationManager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        createErrorChannel();
+        setMediaNotificationProvider(new ErrorAwareNotificationProvider(this));
 
         AudioAttributes audioAttributes = new AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA)
@@ -119,12 +135,12 @@ public class MusicService extends MediaSessionService {
 
         Intent open = new Intent(this, MainActivity.class)
                 .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        PendingIntent openPending = PendingIntent.getActivity(
+        openIntent = PendingIntent.getActivity(
                 this, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
 
         queuePlayer = new QueuePlayer(player);
         session = new MediaSession.Builder(this, queuePlayer)
-                .setSessionActivity(openPending)
+                .setSessionActivity(openIntent)
                 .setCallback(new SessionCallback())
                 .build();
     }
@@ -143,7 +159,56 @@ public class MusicService extends MediaSessionService {
         if (session != null) session.release();
         if (player != null) player.release();
         io.shutdownNow();
+        clearErrorNotification();
         super.onDestroy();
+    }
+
+    private void createErrorChannel() {
+        if (notificationManager == null || android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O) return;
+        NotificationChannel channel = new NotificationChannel(
+                ERROR_CHANNEL_ID,
+                "Ошибки Mathters",
+                NotificationManager.IMPORTANCE_HIGH);
+        channel.setDescription("Сообщения об ошибках загрузки и воспроизведения");
+        notificationManager.createNotificationChannel(channel);
+    }
+
+    private void showErrorNotification(String message) {
+        if (notificationManager == null || message == null || message.isEmpty()) return;
+        try {
+            NotificationCompat.Builder builder = new NotificationCompat.Builder(this, ERROR_CHANNEL_ID)
+                    .setSmallIcon(android.R.drawable.stat_notify_error)
+                    .setContentTitle("Mathters — ошибка воспроизведения")
+                    .setContentText(message)
+                    .setStyle(new NotificationCompat.BigTextStyle().bigText(message))
+                    .setContentIntent(openIntent)
+                    .setAutoCancel(true)
+                    .setOngoing(false)
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setCategory(NotificationCompat.CATEGORY_ERROR);
+            notificationManager.notify(ERROR_NOTIFICATION_ID, builder.build());
+        } catch (Throwable e) {
+            Log.w(TAG, "failed to show error notification: " + AudioCache.safeMsg(e));
+        }
+    }
+
+    private void clearErrorNotification() {
+        if (notificationManager == null) return;
+        try { notificationManager.cancel(ERROR_NOTIFICATION_ID); } catch (Throwable ignored) {}
+    }
+
+    /** Показывает текст ошибки прямо в медиа-уведомлении Media3. */
+    private static final class ErrorAwareNotificationProvider extends DefaultMediaNotificationProvider {
+        ErrorAwareNotificationProvider(Context context) {
+            super(context);
+        }
+
+        @Override
+        protected CharSequence getNotificationContentText(MediaMetadata metadata) {
+            String error = MusicService.getLastError();
+            if ("error".equals(MusicService.getStatus()) && error != null && !error.isEmpty()) return error;
+            return super.getNotificationContentText(metadata);
+        }
     }
 
     /**
@@ -176,16 +241,16 @@ public class MusicService extends MediaSessionService {
         }
 
         @Override
-        public void seekToNext() { go(1); }
+        public void seekToNext() { go(1, true); }
 
         @Override
-        public void seekToNextMediaItem() { go(1); }
+        public void seekToNextMediaItem() { go(1, true); }
 
         @Override
-        public void seekToPrevious() { go(-1); }
+        public void seekToPrevious() { go(-1, true); }
 
         @Override
-        public void seekToPreviousMediaItem() { go(-1); }
+        public void seekToPreviousMediaItem() { go(-1, true); }
 
         @Override
         public boolean hasNextMediaItem() {
@@ -254,16 +319,23 @@ public class MusicService extends MediaSessionService {
             player.pause();
         } else if (ACTION_RESUME.equals(action)) {
             if (queue.isEmpty()) return;
+            consecutiveFailures = 0;
+            clearErrorNotification();
             if (player.getCurrentMediaItem() == null && currentTrack != null) {
                 loadCurrent(++generation);
             } else {
                 status = "";
+                lastError = "";
                 player.play();
             }
         } else if (ACTION_NEXT.equals(action)) {
-            go(1);
+            consecutiveFailures = 0;
+            clearErrorNotification();
+            go(1, true);
         } else if (ACTION_PREVIOUS.equals(action)) {
-            go(-1);
+            consecutiveFailures = 0;
+            clearErrorNotification();
+            go(-1, true);
         } else if (ACTION_SEEK.equals(action)) {
             long ms = args.getLong("positionMs", 0L);
             if (ms >= 0 && player.getCurrentMediaItem() != null) player.seekTo(ms);
@@ -292,6 +364,8 @@ public class MusicService extends MediaSessionService {
         if (tracks.isEmpty()) return;
         queue = tracks;
         failedIds.clear();
+        consecutiveFailures = 0;
+        clearErrorNotification();
         shuffle = args.getBoolean("shuffle", false);
         repeatMode = parseRepeat(args.getString("repeat", "off"));
         position = 0;
@@ -340,8 +414,12 @@ public class MusicService extends MediaSessionService {
         return queue.get(order.get(p));
     }
 
-    private void go(int direction) {
+    private void go(int direction, boolean manual) {
         if (order.isEmpty()) return;
+        if (manual) {
+            consecutiveFailures = 0;
+            clearErrorNotification();
+        }
         int next = position + direction;
         if (next >= order.size()) {
             if (repeatMode == Player.REPEAT_MODE_OFF) {
@@ -363,7 +441,7 @@ public class MusicService extends MediaSessionService {
             player.play();
             return;
         }
-        go(1);
+        go(1, true);
     }
 
     private void loadCurrent(final long myGeneration) {
@@ -373,6 +451,7 @@ public class MusicService extends MediaSessionService {
             if (myGeneration != generation) return;
             status = "loading";
             lastError = "";
+            clearErrorNotification();
             player.stop();
         });
         io.execute(() -> {
@@ -387,6 +466,7 @@ public class MusicService extends MediaSessionService {
             main.post(() -> {
                 if (myGeneration != generation) return;
                 failedIds.remove(track.id);
+                consecutiveFailures = 0;
                 player.setMediaItem(buildMediaItem(track, path));
                 status = "";
                 lastError = "";
@@ -398,11 +478,19 @@ public class MusicService extends MediaSessionService {
     }
 
     private void onTrackFailed(String message) {
-        if (currentTrack != null) failedIds.add(currentTrack.id);
-        lastError = message;
+        Track failed = currentTrack;
+        if (failed != null) failedIds.add(failed.id);
+        consecutiveFailures += 1;
+        String detail = (failed == null ? "" : failed.title + ": ") + message;
+        boolean stopped = consecutiveFailures >= MAX_CONSECUTIVE_FAILURES;
+        lastError = stopped
+                ? "Очередь остановлена после " + MAX_CONSECUTIVE_FAILURES + " неудач подряд. " + detail
+                : detail;
         status = "error";
-        if (queue.size() > failedIds.size()) {
-            main.post(() -> go(1));
+        Log.e(TAG, lastError);
+        showErrorNotification(lastError);
+        if (!stopped && queue.size() > failedIds.size()) {
+            main.post(() -> go(1, false));
         } else {
             player.stop();
         }

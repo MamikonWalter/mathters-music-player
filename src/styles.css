@@ -1481,6 +1481,43 @@ input[type='range']:disabled {
   }
 }
 
+.player-error {
+  position: fixed;
+  left: 16px;
+  right: 16px;
+  bottom: 104px;
+  z-index: 75;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  max-width: 620px;
+  margin: 0 auto;
+  padding: 12px 14px;
+  border: 1px solid rgba(255, 138, 128, 0.45);
+  border-radius: 12px;
+  color: #fff3f1;
+  background: #5a1f1c;
+  box-shadow: 0 16px 36px rgba(55, 18, 15, 0.35);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.player-error span {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.player-error button {
+  flex: 0 0 auto;
+  padding: 0 4px;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
 /* ---------- Адаптивность ---------- */
 
 @media (max-width: 1000px) {

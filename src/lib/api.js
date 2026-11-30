@@ -14,37 +14,7 @@ function withTimeout(promise, ms, message) {
   return Promise.race([Promise.resolve(promise), timeout]).finally(() => clearTimeout(timer))
 }
 
-let ytdlpFreshChecked = false
 let ytdlpVersion = ''
-let ytdlpUpdateFailed = false
-function isYtdlpVersionOld(version) {
-  const m = String(version || '').match(/^(\d{4})\.(\d{2})\.(\d{2})/)
-  if (!m) return true
-  const t = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
-  if (!Number.isFinite(t)) return true
-  return (Date.now() - t) > 60 * 24 * 60 * 60 * 1000
-}
-async function ensureYtdlpFresh() {
-  // Автообновление — best effort: при любом сбое загрузка трека продолжается.
-  if (ytdlpFreshChecked || ytdlpUpdateFailed) return
-  ytdlpFreshChecked = true
-  try {
-    const info = await withTimeout(Ytdlp.getVersion(), 15000, 'Таймаут проверки версии yt-dlp')
-    const version = String(info?.version || '')
-    ytdlpVersion = version
-    if (!isYtdlpVersionOld(version)) return
-    console.log('[ytdlp] version old, updating', version)
-    let res = await withTimeout(Ytdlp.updateYtDlp({ channel: 'STABLE' }), 180000, 'Таймаут автообновления yt-dlp')
-    if (!res?.ok || String(res?.after || '') === version) {
-      res = await withTimeout(Ytdlp.updateYtDlp({ channel: 'NIGHTLY' }), 180000, 'Таймаут автообновления yt-dlp (NIGHTLY)')
-    }
-    ytdlpVersion = String(res?.after || version)
-    console.log('[ytdlp] auto-update result', res?.before, '->', res?.after, res?.status)
-  } catch (e) {
-    ytdlpUpdateFailed = true
-    console.warn('[ytdlp] auto-update failed, continuing playback', e?.message || e)
-  }
-}
 const isElectron = typeof window !== 'undefined' && Boolean(window.api)
 const isAndroid = !isElectron && Capacitor.getPlatform() === 'android'
 
@@ -263,7 +233,8 @@ const androidApi = {
     const id = String(videoId || '').trim()
     if (!/^[\w-]{11}$/.test(id)) return { ok: false, error: 'Некорректный идентификатор трека.' }
     try {
-      // Уже скачанный трек играет из кэша без проверки/обновления yt-dlp и без сети.
+      // Проверку и обновление yt-dlp выполняет нативный слой — один и тот же путь
+      // используется WebView, фоновым плеером и предзагрузкой.
       let cached = false
       try {
         const check = await withTimeout(Ytdlp.isCached({ videoId: id }), 10000, 'Таймаут проверки кэша.')
@@ -271,7 +242,6 @@ const androidApi = {
       } catch {
         // Если проверить кэш не удалось, продолжаем обычную загрузку.
       }
-      if (!cached) await ensureYtdlpFresh()
       const res = await withTimeout(Ytdlp.resolveTrack({ videoId: id }), 180000, 'Таймаут загрузки трека. Попробуйте ещё раз.')
       const path = String(res?.path || '')
       if (!res?.ok || !path) return { ok: false, error: 'yt-dlp не вернул аудиофайл.' }
@@ -310,11 +280,9 @@ const androidApi = {
         after = String(nightly?.after || after)
       }
       ytdlpVersion = after || String(before?.version || '')
-      ytdlpUpdateFailed = false
       const msg = `yt-dlp ${String(before?.version || '?')} → ${String(after || result?.after || '?')}`
       return { ok: Boolean(result?.ok), message: msg, before: before?.version || '', after: after || '', version: ytdlpVersion }
     } catch (error) {
-      ytdlpUpdateFailed = true
       return { ok: false, message: String(error?.message || error || 'Не удалось обновить yt-dlp.'), version: ytdlpVersion }
     }
   },

@@ -80,6 +80,8 @@ public class YtdlpPlugin extends Plugin {
                 }
                 YoutubeDL.UpdateStatus status = YoutubeDL.getInstance().updateYoutubeDL(getContext().getApplicationContext(), channel);
                 String after = YoutubeDL.getInstance().version(getContext().getApplicationContext());
+                // Нативный плеер должен заново проверить версию после ручного обновления из UI.
+                AudioCache.resetFreshState();
                 JSObject ret = new JSObject();
                 ret.put("ok", true);
                 ret.put("channel", resolvedChannel);

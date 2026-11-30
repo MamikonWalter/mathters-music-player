@@ -64,6 +64,7 @@ export default function App() {
   })
 
   const [toast, setToast] = useState('')
+  const [nativeError, setNativeError] = useState('')
   const [cache, setCache] = useState({ files: 0, bytes: 0, limitBytes: 0 })
   const [ytDlpVersion, setYtDlpVersion] = useState('')
   const [updating, setUpdating] = useState(false)
@@ -150,6 +151,7 @@ export default function App() {
     if (!isAndroid || !api.onNativeState) return undefined
     return api.onNativeState((state) => {
       if (state.status) setStatus(state.status)
+      setNativeError(state.status === 'error' ? state.error || 'Ошибка воспроизведения' : '')
       if (Number.isFinite(state.currentTime)) setCurrentTime(state.currentTime)
       if (Number.isFinite(state.duration)) setDuration(state.duration)
       if (typeof state.shuffle === 'boolean') setShuffle(state.shuffle)
@@ -183,6 +185,7 @@ export default function App() {
     async (track, list) => {
       if (!track) return
       if (Array.isArray(list) && list.length) setQueue(list)
+      setNativeError('')
 
       const requestId = requestRef.current + 1
       requestRef.current = requestId
@@ -301,6 +304,7 @@ export default function App() {
   const step = useCallback(
     (direction) => {
       if (isAndroid) {
+        setNativeError('')
         const action = direction > 0 ? api.nativeNext : api.nativePrevious
         action().catch(() => {})
         return
@@ -711,6 +715,15 @@ export default function App() {
             </section>
           )}
         </main>
+
+        {isAndroid && nativeError && status === 'error' && (
+          <div className="player-error" role="alert">
+            <span>{nativeError}</span>
+            <button type="button" onClick={() => setNativeError('')} aria-label="Скрыть ошибку">
+              ×
+            </button>
+          </div>
+        )}
 
         <PlayerBar
           track={current}
