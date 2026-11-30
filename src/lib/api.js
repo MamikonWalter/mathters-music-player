@@ -4,6 +4,7 @@ import { createGitHubSyncClient } from '../../shared/githubSyncClient.js'
 
 const SecureStore = registerPlugin('SecureStore')
 const Ytdlp = registerPlugin('Ytdlp')
+const NativePlayer = registerPlugin('NativePlayer')
 
 function withTimeout(promise, ms, message) {
   let timer
@@ -324,6 +325,80 @@ const androidApi = {
       return { ok: true, version: ytdlpVersion }
     } catch {
       return { ok: false, version: ytdlpVersion }
+    }
+  },
+  nativePlay: async ({ tracks, shuffle, repeat }) => {
+    const list = (Array.isArray(tracks) ? tracks : [])
+      .map(sanitizeTrack)
+      .filter(Boolean)
+    if (!list.length) return { ok: false, error: 'Очередь пуста.' }
+    await NativePlayer.play({
+      tracks: JSON.stringify(list),
+      shuffle: Boolean(shuffle),
+      repeat: ['off', 'all', 'one'].includes(repeat) ? repeat : 'off',
+    })
+    return { ok: true }
+  },
+  nativePause: async () => { await NativePlayer.pause(); return { ok: true } },
+  nativeResume: async () => { await NativePlayer.resume(); return { ok: true } },
+  nativeNext: async () => { await NativePlayer.next(); return { ok: true } },
+  nativePrevious: async () => { await NativePlayer.previous(); return { ok: true } },
+  nativeSeek: async (seconds) => {
+    const value = Number(seconds)
+    if (!Number.isFinite(value)) return { ok: false }
+    await NativePlayer.seek({ positionMs: Math.max(0, Math.round(value * 1000)) })
+    return { ok: true }
+  },
+  nativeSetShuffle: async (value) => { await NativePlayer.setShuffle({ value: Boolean(value) }); return { ok: true } },
+  nativeSetRepeat: async (mode) => {
+    await NativePlayer.setRepeat({ value: ['off', 'all', 'one'].includes(mode) ? mode : 'off' })
+    return { ok: true }
+  },
+  onNativeState: (callback) => {
+    let handle = null
+    let cancelled = false
+    NativePlayer.addListener('state', (payload) => {
+      if (cancelled) return
+      try {
+        callback({
+          status: String(payload?.status || 'idle'),
+          videoId: String(payload?.videoId || ''),
+          track: payload?.track || null,
+          currentTime: Number(payload?.currentTime || 0) / 1000,
+          duration: Number(payload?.duration || 0) / 1000,
+          shuffle: Boolean(payload?.shuffle),
+          repeat: String(payload?.repeat || 'off'),
+          error: String(payload?.error || ''),
+        })
+      } catch {}
+    }).then((h) => {
+      if (cancelled) { try { h.remove() } catch {} }
+      else handle = h
+    }).catch(() => {})
+    return () => {
+      cancelled = true
+      try { handle?.remove?.() } catch {}
+    }
+  },
+  onNativeProgress: (callback) => {
+    let handle = null
+    let cancelled = false
+    NativePlayer.addListener('progress', (payload) => {
+      if (cancelled) return
+      try {
+        callback({
+          status: String(payload?.status || 'idle'),
+          currentTime: Number(payload?.currentTime || 0) / 1000,
+          duration: Number(payload?.duration || 0) / 1000,
+        })
+      } catch {}
+    }).then((h) => {
+      if (cancelled) { try { h.remove() } catch {} }
+      else handle = h
+    }).catch(() => {})
+    return () => {
+      cancelled = true
+      try { handle?.remove?.() } catch {}
     }
   },
   pickSpotifyFile: async () => ({ ok: false, cancelled: true }),

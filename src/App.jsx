@@ -147,6 +147,31 @@ export default function App() {
   }, [])
 
   useEffect(() => {
+    if (!isAndroid || !api.onNativeState) return undefined
+    return api.onNativeState((state) => {
+      if (state.status) setStatus(state.status)
+      if (Number.isFinite(state.currentTime)) setCurrentTime(state.currentTime)
+      if (Number.isFinite(state.duration)) setDuration(state.duration)
+      if (typeof state.shuffle === 'boolean') setShuffle(state.shuffle)
+      if (state.repeat === 'off') setLoop(false)
+      else if (state.repeat === 'all' || state.repeat === 'one') setLoop(true)
+      if (state.track && state.track.id) {
+        setCurrent((prev) => (prev && prev.id === state.track.id ? prev : state.track))
+        setUpNext((prev) => prev.filter((item) => item.id !== state.track.id))
+      }
+      if (state.status === 'error' && state.error) showToast(state.error)
+    })
+  }, [isAndroid, showToast])
+
+  useEffect(() => {
+    if (!isAndroid || !api.onNativeProgress) return undefined
+    return api.onNativeProgress((progress) => {
+      if (Number.isFinite(progress.currentTime)) setCurrentTime(progress.currentTime)
+      if (Number.isFinite(progress.duration) && progress.duration > 0) setDuration(progress.duration)
+    })
+  }, [isAndroid])
+
+  useEffect(() => {
     if (!api.onSyncState) return undefined
     const unsubscribe = api.onSyncState((state) => {
       if (state) setSyncState((prev) => ({ ...prev, ...state }))
@@ -168,6 +193,31 @@ export default function App() {
       setDownloadProgress(0)
       setCurrentTime(0)
       setDuration(track.duration || 0)
+
+      if (isAndroid) {
+        try {
+          const base = Array.isArray(list) && list.length ? list : [track]
+          const queued = upNext.filter((item) => item.id !== track.id)
+          const rest = base.filter(
+            (item) => item.id !== track.id && !queued.some((entry) => entry.id === item.id),
+          )
+          const result = await api.nativePlay({
+            tracks: [track, ...queued, ...rest],
+            shuffle,
+            repeat: loop ? 'all' : 'off',
+          })
+          if (requestId !== requestRef.current) return
+          if (!result?.ok) {
+            setStatus('error')
+            showToast(result?.error || 'Не удалось запустить плеер.')
+          }
+        } catch (error) {
+          if (requestId !== requestRef.current) return
+          setStatus('error')
+          showToast('Ошибка воспроизведения: ' + (error?.message || 'неизвестная ошибка'))
+        }
+        return
+      }
 
       try {
         const result = await api.resolveTrack(track.id)
@@ -194,10 +244,16 @@ export default function App() {
         showToast('Ошибка воспроизведения: ' + (error && error.message ? error.message : 'неизвестная ошибка'))
       }
     },
-    [showToast, volume, isAndroid],
+    [showToast, volume, isAndroid, loop, shuffle, upNext],
   )
 
   const togglePlay = useCallback(() => {
+    if (isAndroid) {
+      if (!currentRef.current || status === 'loading') return
+      const action = status === 'playing' ? api.nativePause : api.nativeResume
+      action().catch((error) => showToast('Не удалось переключить воспроизведение: ' + (error?.message || '')))
+      return
+    }
     const audio = audioRef.current
     if (!audio || !currentRef.current || status === 'loading') return
 
@@ -210,7 +266,7 @@ export default function App() {
       audio.pause()
       setStatus('paused')
     }
-  }, [status, showToast])
+  }, [status, showToast, isAndroid])
 
   const handleSelect = useCallback(
     (track, list) => {
@@ -228,20 +284,28 @@ export default function App() {
     setShuffle((prev) => {
       const next = !prev
       localStorage.setItem('mathters:shuffle', String(next))
+      if (isAndroid) api.nativeSetShuffle(next).catch(() => {})
       return next
     })
-  }, [])
+  }, [isAndroid])
 
   const toggleLoop = useCallback(() => {
     setLoop((prev) => {
       const next = !prev
       localStorage.setItem('mathters:loop', String(next))
+      if (isAndroid) api.nativeSetRepeat(next ? 'all' : 'off').catch(() => {})
       return next
     })
-  }, [])
+  }, [isAndroid])
 
   const step = useCallback(
     (direction) => {
+      if (isAndroid) {
+        const action = direction > 0 ? api.nativeNext : api.nativePrevious
+        action().catch(() => {})
+        return
+      }
+
       const list = queue.length ? queue : results
 
       // Ручная очередь важнее shuffle и обычного порядка.
@@ -268,10 +332,15 @@ export default function App() {
       const nextTrack = list[nextIndex]
       if (nextTrack) playTrack(nextTrack, list)
     },
-    [playTrack, queue, results, shuffle, upNext],
+    [playTrack, queue, results, shuffle, upNext, isAndroid],
   )
 
   const seek = useCallback((value) => {
+    if (isAndroid) {
+      const time = Number(value)
+      if (Number.isFinite(time)) api.nativeSeek(time).catch(() => {})
+      return
+    }
     const audio = audioRef.current
     if (!audio) return
     const time = Number(value)
@@ -282,7 +351,7 @@ export default function App() {
       // не критично
     }
     setCurrentTime(time)
-  }, [])
+  }, [isAndroid])
 
   const runSearch = useCallback(
     async (raw) => {
@@ -673,24 +742,26 @@ export default function App() {
         />
       </div>
 
-      <audio
-        ref={audioRef}
-        preload="metadata"
-        loop={loop}
-        onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
-        onLoadedMetadata={(event) => {
-          const value = event.currentTarget.duration
-          if (Number.isFinite(value) && value > 0) setDuration(value)
-        }}
-        onPlay={() => setStatus('playing')}
-        onPause={() => setStatus((prev) => (prev === 'playing' ? 'paused' : prev))}
-        onEnded={() => step(1)}
-        onError={() => {
-          if (!currentRef.current) return
-          setStatus('error')
-          showToast('Не удалось воспроизвести файл. Попробуйте очистить кэш и включить трек снова.')
-        }}
-      />
+      {!isAndroid && (
+        <audio
+          ref={audioRef}
+          preload="metadata"
+          loop={loop}
+          onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
+          onLoadedMetadata={(event) => {
+            const value = event.currentTarget.duration
+            if (Number.isFinite(value) && value > 0) setDuration(value)
+          }}
+          onPlay={() => setStatus('playing')}
+          onPause={() => setStatus((prev) => (prev === 'playing' ? 'paused' : prev))}
+          onEnded={() => step(1)}
+          onError={() => {
+            if (!currentRef.current) return
+            setStatus('error')
+            showToast('Не удалось воспроизвести файл. Попробуйте очистить кэш и включить трек снова.')
+          }}
+        />
+      )}
 
       {importOpen && (
         <SpotifyImport
