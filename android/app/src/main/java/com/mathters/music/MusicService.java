@@ -73,7 +73,8 @@ public class MusicService extends MediaSessionService {
     private static volatile String lastError = "";
     private static volatile Track currentTrack = null;
 
-    private final ExecutorService io = Executors.newSingleThreadExecutor(r -> new Thread(r, "mathters-audio"));
+    private final ExecutorService io = Executors.newSingleThreadExecutor(r -> new Thread(r, "mathters-load"));
+    private final ExecutorService prefetchIo = Executors.newSingleThreadExecutor(r -> new Thread(r, "mathters-prefetch"));
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Set<String> failedIds = new HashSet<>();
 
@@ -159,6 +160,7 @@ public class MusicService extends MediaSessionService {
         if (session != null) session.release();
         if (player != null) player.release();
         io.shutdownNow();
+        prefetchIo.shutdownNow();
         clearErrorNotification();
         super.onDestroy();
     }
@@ -447,8 +449,21 @@ public class MusicService extends MediaSessionService {
     private void loadCurrent(final long myGeneration) {
         final Track track = currentTrack;
         if (track == null) return;
+
+        // Кэш не ждёт предзагрузку: файл уже есть, плеер запускается сразу.
+        final String cached = AudioCache.cachedPath(track.id);
+        if (cached != null) {
+            main.post(() -> {
+                if (myGeneration != generation) return;
+                applyTrack(track, cached);
+                prefetchNext();
+            });
+            return;
+        }
+
         main.post(() -> {
             if (myGeneration != generation) return;
+            // status="loading" выставляем только когда реально пойдём в YouTube.
             status = "loading";
             lastError = "";
             clearErrorNotification();
@@ -465,16 +480,21 @@ public class MusicService extends MediaSessionService {
             }
             main.post(() -> {
                 if (myGeneration != generation) return;
-                failedIds.remove(track.id);
-                consecutiveFailures = 0;
-                player.setMediaItem(buildMediaItem(track, path));
-                status = "";
-                lastError = "";
-                player.prepare();
-                player.play();
+                applyTrack(track, path);
                 prefetchNext();
             });
         });
+    }
+
+    private void applyTrack(Track track, String path) {
+        failedIds.remove(track.id);
+        consecutiveFailures = 0;
+        player.setMediaItem(buildMediaItem(track, path));
+        status = "preparing";
+        lastError = "";
+        clearErrorNotification();
+        player.prepare();
+        player.play();
     }
 
     private void onTrackFailed(String message) {
@@ -506,10 +526,11 @@ public class MusicService extends MediaSessionService {
         }
         final Track track = trackAtPosition(next);
         if (track == null || AudioCache.isCached(track.id)) return;
-        io.execute(() -> {
+        // Отдельный executor: предзагрузка не блокирует запуск других треков.
+        prefetchIo.execute(() -> {
             try {
-                AudioCache.resolve(track.id);
-                Log.i(TAG, "prefetched " + track.id);
+                String path = AudioCache.resolve(track.id);
+                Log.i(TAG, "prefetched " + track.id + ": " + path);
             } catch (Throwable e) {
                 Log.w(TAG, "prefetch failed for " + track.id + ": " + AudioCache.safeMsg(e));
             }

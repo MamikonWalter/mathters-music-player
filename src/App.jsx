@@ -148,6 +148,11 @@ export default function App() {
   }, [])
 
   useEffect(() => {
+    if (!api.onCacheStats) return undefined
+    return api.onCacheStats((stats) => setCache(stats))
+  }, [])
+
+  useEffect(() => {
     if (!isAndroid || !api.onNativeState) return undefined
     return api.onNativeState((state) => {
       if (state.status) setStatus(state.status)
@@ -192,7 +197,8 @@ export default function App() {
 
       setCurrent(track)
       setUpNext((prev) => prev.filter((item) => item.id !== track.id))
-      setStatus('loading')
+      // На Android статус пришлёт нативный плеер: он отличает кэш от реальной загрузки.
+      setStatus(isAndroid ? 'preparing' : 'loading')
       setDownloadProgress(0)
       setCurrentTime(0)
       setDuration(track.duration || 0)

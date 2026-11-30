@@ -26,15 +26,21 @@ public class YtdlpPlugin extends Plugin {
         } catch (Throwable ignored) {}
     };
 
+    private final AudioCache.CacheStatsListener cacheStatsListener = stats -> {
+        try { notifyListeners("cacheStats", stats); } catch (Throwable ignored) {}
+    };
+
     @Override
     public void load() {
         AudioCache.init(getContext().getApplicationContext());
         AudioCache.addProgressListener(progressListener);
+        AudioCache.addCacheStatsListener(cacheStatsListener);
     }
 
     @Override
     public void handleOnDestroy() {
         AudioCache.removeProgressListener(progressListener);
+        AudioCache.removeCacheStatsListener(cacheStatsListener);
     }
 
     @PluginMethod

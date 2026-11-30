@@ -199,7 +199,8 @@ public class NativePlayerPlugin extends Plugin {
         MediaController c = controller;
         if (c == null) return "idle";
         int state = c.getPlaybackState();
-        if (state == Player.STATE_BUFFERING) return "loading";
+        // Буферизация локального файла — не загрузка из YouTube.
+        if (state == Player.STATE_BUFFERING) return "preparing";
         if (c.isPlaying()) return "playing";
         if (state == Player.STATE_READY) return "paused";
         if (state == Player.STATE_IDLE) return "idle";

@@ -41,6 +41,8 @@ public final class AudioCache {
     private static final long FRESH_MAX_AGE_MS = 60L * 24L * 60L * 60L * 1000L;
     private static final Set<String> ACTIVE_DOWNLOADS = ConcurrentHashMap.newKeySet();
     private static final CopyOnWriteArrayList<ProgressListener> LISTENERS = new CopyOnWriteArrayList<>();
+    private static final CopyOnWriteArrayList<CacheStatsListener> STATS_LISTENERS = new CopyOnWriteArrayList<>();
+    private static final Object DOWNLOAD_LOCK = new Object();
 
     private static final AtomicBoolean INITIALIZED = new AtomicBoolean(false);
     private static final AtomicBoolean INITIALIZING = new AtomicBoolean(false);
@@ -57,12 +59,24 @@ public final class AudioCache {
         void onProgress(String videoId, float percent, long etaSeconds, String line);
     }
 
+    public interface CacheStatsListener {
+        void onCacheStats(JSObject stats);
+    }
+
     public static void addProgressListener(ProgressListener listener) {
         if (listener != null) LISTENERS.addIfAbsent(listener);
     }
 
     public static void removeProgressListener(ProgressListener listener) {
         if (listener != null) LISTENERS.remove(listener);
+    }
+
+    public static void addCacheStatsListener(CacheStatsListener listener) {
+        if (listener != null) STATS_LISTENERS.addIfAbsent(listener);
+    }
+
+    public static void removeCacheStatsListener(CacheStatsListener listener) {
+        if (listener != null) STATS_LISTENERS.remove(listener);
     }
 
     public static synchronized void init(Context context) {
@@ -248,14 +262,21 @@ public final class AudioCache {
                 name.startsWith(videoId + ".") && !isIncomplete(new File(d, name)));
     }
 
-    public static boolean isCached(String videoId) {
-        if (!isValidId(videoId)) return false;
+    /** Возвращает путь к уже закешированному файлу без сети и без ожидания загрузки. */
+    public static String cachedPath(String videoId) {
+        // Файл активной загрузки может уже существовать с финальным расширением:
+        // его нельзя выдавать как готовый кэш.
+        if (!isValidId(videoId) || ACTIVE_DOWNLOADS.contains(videoId)) return null;
         try {
             File[] files = cachedFiles(videoId);
-            return files != null && files.length > 0;
+            return files != null && files.length > 0 ? files[0].getAbsolutePath() : null;
         } catch (Throwable e) {
-            return false;
+            return null;
         }
+    }
+
+    public static boolean isCached(String videoId) {
+        return cachedPath(videoId) != null;
     }
 
     public static boolean isValidId(String videoId) {
@@ -266,7 +287,7 @@ public final class AudioCache {
         File[] files = audioDir().listFiles();
         if (files == null) return;
         for (File file : files) {
-            if (isIncomplete(file)) {
+            if (isIncomplete(file) && !isActiveDownload(file)) {
                 try { file.delete(); } catch (Throwable ignored) {}
             }
         }
@@ -314,22 +335,36 @@ public final class AudioCache {
         return ret;
     }
 
+    private static void notifyCacheStats() {
+        if (STATS_LISTENERS.isEmpty()) return;
+        JSObject stats;
+        try { stats = cacheStatsObject(); } catch (Throwable e) { return; }
+        for (CacheStatsListener listener : STATS_LISTENERS) {
+            try { listener.onCacheStats(stats); } catch (Throwable ignored) {}
+        }
+    }
+
     public static JSObject clearCache() {
         File[] files = audioDir().listFiles();
         if (files != null) {
             for (File file : files) {
+                // Не трогаем файлы, которые сейчас скачиваются другим потоком.
                 if (isActiveDownload(file)) continue;
                 try { file.delete(); } catch (Throwable ignored) {}
             }
         }
-        return cacheStatsObject();
+        JSObject stats = cacheStatsObject();
+        notifyCacheStats();
+        return stats;
     }
 
     public static JSObject setCacheLimit(long requested) {
         long limit = requested > 0 ? requested : DEFAULT_CACHE_LIMIT;
         prefs().edit().putLong(KEY_LIMIT, limit).apply();
         enforceCacheLimit();
-        return cacheStatsObject();
+        JSObject stats = cacheStatsObject();
+        notifyCacheStats();
+        return stats;
     }
 
     private static void notifyProgress(String videoId, float progress, long etaSeconds, String line) {
@@ -349,24 +384,42 @@ public final class AudioCache {
     /** Возвращает путь к аудиофайлу. Вызывается с фонового потока. */
     public static String resolve(String videoId) throws Exception {
         if (!isValidId(videoId)) throw new Exception("Некорректный videoId");
-        File[] existing = cachedFiles(videoId);
-        if (existing != null && existing.length > 0) return existing[0].getAbsolutePath();
+        String cached = cachedPath(videoId);
+        if (cached != null) {
+            Log.i(TAG, "resolve from cache: " + videoId);
+            return cached;
+        }
 
-        cleanOrWait(videoId);
-        existing = cachedFiles(videoId);
-        if (existing != null && existing.length > 0) return existing[0].getAbsolutePath();
-
-        cleanupIncompleteDownloads();
-        ACTIVE_DOWNLOADS.add(videoId);
-        PowerManager pm = (PowerManager) context().getSystemService(Context.POWER_SERVICE);
-        PowerManager.WakeLock wakeLock = pm != null
-                ? pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "mathters:audio-cache")
-                : null;
+        boolean owner = false;
+        PowerManager.WakeLock wakeLock = null;
         try {
+            // Только один поток может скачивать конкретный videoId; остальные ждут его результат.
+            synchronized (DOWNLOAD_LOCK) {
+                while (true) {
+                    cached = cachedPath(videoId);
+                    if (cached != null) {
+                        Log.i(TAG, "resolve from cache: " + videoId);
+                        return cached;
+                    }
+                    if (!ACTIVE_DOWNLOADS.contains(videoId)) {
+                        ACTIVE_DOWNLOADS.add(videoId);
+                        owner = true;
+                        break;
+                    }
+                    DOWNLOAD_LOCK.wait(500);
+                }
+            }
+
+            PowerManager pm = (PowerManager) context().getSystemService(Context.POWER_SERVICE);
+            wakeLock = pm != null
+                    ? pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "mathters:audio-cache")
+                    : null;
             if (wakeLock != null) wakeLock.acquire(10 * 60 * 1000L);
             ensureInit();
             // Только для незакешированных треков: кэш играет без сети и без проверки версии.
             ensureYtdlpFresh();
+            // Незавершённые файлы активной загрузки удалять нельзя.
+            cleanupIncompleteDownloads();
             File dir = audioDir();
             String outTpl = new File(dir, videoId + ".%(ext)s").getAbsolutePath();
             YoutubeDLRequest request = new YoutubeDLRequest("https://www.youtube.com/watch?v=" + videoId);
@@ -383,6 +436,7 @@ public final class AudioCache {
                 return Unit.INSTANCE;
             };
 
+            Log.i(TAG, "yt-dlp download start: " + videoId);
             String processId = "track-" + videoId + "-" + System.currentTimeMillis();
             YoutubeDLResponse response = YoutubeDL.getInstance().execute(request, processId, cb);
 
@@ -404,20 +458,23 @@ public final class AudioCache {
             if (filePath == null) throw new Exception("yt-dlp не вернул аудиофайл");
 
             enforceCacheLimit();
+            Log.i(TAG, "yt-dlp download done: " + videoId + " -> " + filePath);
             return filePath;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new Exception("Загрузка прервана");
         } catch (YoutubeDL.CanceledException e) {
             throw new Exception("Загрузка отменена");
         } finally {
+            if (owner) {
+                synchronized (DOWNLOAD_LOCK) {
+                    ACTIVE_DOWNLOADS.remove(videoId);
+                    DOWNLOAD_LOCK.notifyAll();
+                }
+            }
             if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
-            ACTIVE_DOWNLOADS.remove(videoId);
             cleanupIncompleteDownloads();
-        }
-    }
-
-    /** Если этот же трек уже скачивается другим вызовом, ждём его вместо второй загрузки. */
-    private static void cleanOrWait(String videoId) throws Exception {
-        for (int i = 0; i < 720 && ACTIVE_DOWNLOADS.contains(videoId); i++) {
-            Thread.sleep(500);
+            notifyCacheStats();
         }
     }
 }

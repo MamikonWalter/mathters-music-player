@@ -396,6 +396,27 @@ const androidApi = {
       try { handle?.remove?.() } catch {}
     }
   },
+  onCacheStats: (callback) => {
+    let handle = null
+    let cancelled = false
+    Ytdlp.addListener('cacheStats', (payload) => {
+      if (cancelled) return
+      try {
+        callback({
+          files: Number(payload?.files || 0),
+          bytes: Number(payload?.bytes || 0),
+          limitBytes: Number(payload?.limitBytes || 0),
+        })
+      } catch {}
+    }).then((h) => {
+      if (cancelled) { try { h.remove() } catch {} }
+      else handle = h
+    }).catch(() => {})
+    return () => {
+      cancelled = true
+      try { handle?.remove?.() } catch {}
+    }
+  },
   onSpotifyProgress: () => () => {},
   onSyncState: (callback) => {
     const handler = (e) => callback(e.detail)
