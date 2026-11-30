@@ -45,7 +45,8 @@ export default function App() {
   const [duration, setDuration] = useState(0)
   const [volume, setVolume] = useState(() => {
     const saved = Number(localStorage.getItem('mathters:volume'))
-    return Number.isFinite(saved) && saved >= 0 && saved <= 1 ? saved : 0.8
+    // Ноль сохраняется скрытым мобильным регулятором и выглядит как «нет звука».
+    return Number.isFinite(saved) && saved > 0 && saved <= 1 ? saved : 0.8
   })
 
   const [shuffle, setShuffle] = useState(() => {
@@ -109,8 +110,13 @@ export default function App() {
   }, [showToast])
 
   useEffect(() => {
-    localStorage.setItem('mathters:volume', String(volume))
-    if (audioRef.current) audioRef.current.volume = volume
+    // Не сохраняем ноль как «обычную» громкость: на телефоне это выглядит как отсутствие звука.
+    const storedVolume = volume > 0 ? volume : 0.8
+    localStorage.setItem('mathters:volume', String(storedVolume))
+    if (audioRef.current) {
+      audioRef.current.volume = storedVolume
+      audioRef.current.muted = false
+    }
   }, [volume])
 
   useEffect(() => {
@@ -158,7 +164,8 @@ export default function App() {
         const audio = audioRef.current
         if (!audio) return
         audio.src = result.url
-        audio.volume = volume
+        audio.volume = volume > 0 ? volume : 0.8
+        audio.muted = false
         await audio.play()
         if (requestId !== requestRef.current) return
         setStatus('playing')
