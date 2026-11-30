@@ -1,6 +1,6 @@
-# Mathters — музыкальный плеер для Windows
+# Mathters — музыкальный плеер для Windows и Android
 
-Десктопное приложение (Electron + React), которое ищет музыку через официальный **YouTube Data API v3**, играет только звук и хранит избранное локально.
+Десктопное приложение (Electron + React), которое ищет музыку через официальный **YouTube Data API v3**, играет только звук и хранит избранное локально. На Android используется нативный плеер Media3/ExoPlayer с фоновой очередью и уведомлением, а WebView служит только интерфейсом.
 
 ![stack](https://img.shields.io/badge/Electron-45-2b2e3a) ![stack](https://img.shields.io/badge/React-19-2b2e3a) ![stack](https://img.shields.io/badge/Vite-8-2b2e3a)
 
@@ -21,11 +21,21 @@
 
 ## Требования
 
+### Windows
+
 - Windows 10/11
 - Node.js 20.19+ (у вас уже стоит Node 24)
 - Интернет и ключ YouTube Data API v3
 
-## Быстрый старт
+### Android
+
+- Android 7.0+ (API 24)
+- Node.js 20.19+, Android SDK (platform 36, build-tools), JDK 21
+- `ANDROID_HOME` (например, `C:\Users\<вас>\AppData\Local\Android\Sdk`)
+- Для установки по USB — включённая отладка по USB и разрешение «Установка через USB» (MIUI)
+- Ключ YouTube Data API v3 нужен только для поиска; избранное синхронизируется через GitHub
+
+## Быстрый старт (Windows)
 
 ```powershell
 npm.cmd install
@@ -53,14 +63,66 @@ YOUTUBE_API_KEY=AIzaSy...
 
 Квота бесплатного тарифа — 10 000 единиц в день. Один поиск стоит ~101 единицу (поиск + длительности), то есть примерно **100 поисков в день**. Кэш и избранное квоту не тратят.
 
-## Сборка .exe
+## Сборка и установка
+
+### Windows (ПК)
 
 ```powershell
-npm.cmd run dist            # установщик NSIS + portable в папке release/
+npm.cmd install
+npm.cmd run dist            # NSIS-установщик и portable в папке release/
 npm.cmd run dist:portable   # только portable .exe
 ```
 
-Готовые файлы появятся в `release/`. Иконку можно добавить позже: положите `build/icon.ico` (256×256) — electron-builder подхватит её автоматически.
+Готовые файлы появятся в `release/`. Установщик `Mathters Setup 1.0.0.exe` создаёт ярлыки на рабочем столе и в меню «Пуск». Иконку можно заменить, положив `build/icon.ico` (256×256).
+
+### Android (debug)
+
+```powershell
+npm.cmd run build
+npx.cmd cap sync android
+$env:ANDROID_HOME = 'C:\Users\<вас>\AppData\Local\Android\Sdk'
+.\gradlew.bat :app:assembleDebug
+```
+
+APK: `android\app\build\outputs\apk\debug\app-debug.apk`.
+
+```powershell
+adb install -r android\app\build\outputs\apk\debug\app-debug.apk
+```
+
+Флаг `-r` сохраняет данные приложения; debug-сборку можно так обновлять поверх debug-сборки.
+
+### Android (release)
+
+Ключ подписи и пароли хранятся **вне репозитория**. Создайте там `signing.properties`:
+
+```properties
+storeFile=C:/path/outside/repo/mathters-release.p12
+storePassword=<пароль хранилища>
+keyAlias=mathters
+keyPassword=<тот же пароль, что storePassword для PKCS12>
+```
+
+Затем соберите release, передав путь к этому файлу (сам файл в Git не попадает):
+
+```powershell
+$env:MATHTERS_SIGNING_PROPERTIES = 'C:\path\outside\repo\signing.properties'
+.\gradlew.bat :app:assembleRelease
+```
+
+APK: `android\app\build\outputs\apk\release\app-release.apk`.
+
+- Minification (R8) в release отключена: Capacitor-плагины, Media3 и yt-dlp используют reflection/JNI, и обфускация легко ломает мост.
+- Отладка WebView в release выключена: `debuggable=false`, и Capacitor не включает `webContentsDebuggingEnabled`. Сборка не открывает отладочный сокет.
+- Обновлять release поверх release можно так же через `adb install -r` — данные останутся. `versionCode` перед каждым новым выпуском нужно увеличивать.
+
+Release подписан другим ключом, поэтому **не устанавливается поверх debug-версии** — `adb install -r` вернёт `INSTALL_FAILED_UPDATE_INCOMPATIBLE`. Ничего удалять автоматически не нужно: сначала убедитесь, что избранное синхронизировано с GitHub, затем вручную удалите приложение с телефона и установите `app-release.apk`. Локальный кэш и настройки при этом исчезнут, избранное восстановится из синхронизации.
+
+## Обновление
+
+- **Windows:** запустите свежий установщик из `release/` поверх прежней версии — `config.json`, `favorites.json`, `spotify-import.json`, кэш и `yt-dlp.exe` в `%APPDATA%\Mathters\` сохраняются. Portable-версию достаточно заменить новым `.exe`.
+- **Android debug:** `adb install -r android\app\build\outputs\apk\debug\app-debug.apk`.
+- **Android release:** `adb install -r android\app\build\outputs\apk\release\app-release.apk` — только поверх release, подписанного тем же ключом, и с большим `versionCode`. Переход с debug на release описан выше.
 
 ## Как работает воспроизведение
 
@@ -70,6 +132,8 @@ YouTube не отдаёт прямой аудиопоток через API, по
 2. при клике на трек yt-dlp сохраняет лучший аудиопоток в кэш (`audio-cache`);
 3. файл отдаётся в `<audio>` через внутренний протокол `media://` с поддержкой перемотки (HTTP Range);
 4. повторное включение трека играет уже из кэша.
+
+На Android проверка и обновление yt-dlp выполняются нативным слоем перед загрузкой любого незакешированного трека — одинаково для интерфейса, фонового плеера и предзагрузки. Кэшированные треки играют сразу, без сети и без ожидания предзагрузки другого трека; размер кэша обновляется в интерфейсе автоматически после загрузки и очистки. Если обновление или загрузка не удались, ошибка показывается в приложении и в уведомлении; после трёх неудач подряд очередь останавливается.
 
 Если YouTube что-то сломал (обычно раз в несколько недель), нажмите **«Обновить yt-dlp»** в левом нижнем углу — этого почти всегда достаточно.
 
@@ -98,6 +162,14 @@ Mathters ищет каждый трек через `yt-dlp` и добавляе�
 - `audio-cache\` — скачанные дорожки (максимум 300 МБ);
 - `bin\yt-dlp.exe` — бинарник yt-dlp.
 
+### Android
+
+Данные приложения живут в `/data/data/com.mathters.music/`:
+
+- `files/audio\` — кэш аудио (по умолчанию до **1 ГБ**, лимит меняется в панели «Кэш»);
+- `shared_prefs/mathters_ytdlp.xml` — настройки кэша;
+- `shared_prefs/mathters_secure_store.xml` и ключ `mathters_sync_keys` в Android Keystore — токен GitHub для синхронизации.
+
 При первом запуске Mathters автоматически переносит ключ, избранное, кэш и yt-dlp из старой папки `%APPDATA%\Wave\`.
 
 Удаление этих файлов сбрасывает настройки/кэш.
@@ -124,6 +196,11 @@ build/icon.png     иконка для Windows
 docs/IMAGE_CREDITS.md источники фотографий
 index.html         точка входа Vite + CSP
 ```
+
+## Лицензии
+
+- `youtubedl-android` (`io.github.junkfood02.youtubedl-android:library` и `:ffmpeg`) — библиотека, которая тянет yt-dlp, QuickJS и FFmpeg в Android-приложении. Она распространяется по лицензии **GPL-3.0**: <https://github.com/yausername/youtubedl-android/blob/master/LICENSE>. При распространении APK нужно соблюдать условия GPL-3.0, в том числе предоставить соответствующий исходный код под той же лицензией.
+- Сборки FFmpeg и yt-dlp могут иметь дополнительные лицензионные требования; проверяйте их состав перед публичным распространением.
 
 ## Возможные проблемы
 

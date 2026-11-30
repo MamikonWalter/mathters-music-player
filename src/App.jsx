@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import ApiKeyGate from './components/ApiKeyGate.jsx'
+import BottomNav from './components/BottomNav.jsx'
 import HomeView from './components/HomeView.jsx'
+import MobileCachePanel from './components/MobileCachePanel.jsx'
 import PlayerBar from './components/PlayerBar.jsx'
 import Sidebar from './components/Sidebar.jsx'
 import SpotifyImport from './components/SpotifyImport.jsx'
+import SyncSettings from './components/SyncSettings.jsx'
 import TrackList from './components/TrackList.jsx'
 import { BrandIcon, ImportIcon, KeyIcon, SearchIcon } from './components/Icons.jsx'
+import { api, getPlatform } from './lib/api.js'
 
 const RECENT_KEY = 'mathters:recent'
 
@@ -20,6 +24,7 @@ function readRecent() {
 }
 
 export default function App() {
+  const isAndroid = getPlatform() === 'android'
   const [hasKey, setHasKey] = useState(null)
   const [keyGate, setKeyGate] = useState(false)
   const [view, setView] = useState('home')
@@ -41,8 +46,11 @@ export default function App() {
   const [currentTime, setCurrentTime] = useState(0)
   const [duration, setDuration] = useState(0)
   const [volume, setVolume] = useState(() => {
+    // На Android громкость регулируется только кнопками телефона.
+    if (isAndroid) return 1
     const saved = Number(localStorage.getItem('mathters:volume'))
-    return Number.isFinite(saved) && saved >= 0 && saved <= 1 ? saved : 0.8
+    // Ноль сохраняется скрытым мобильным регулятором и выглядит как «нет звука».
+    return Number.isFinite(saved) && saved > 0 && saved <= 1 ? saved : 0.8
   })
 
   const [shuffle, setShuffle] = useState(() => {
@@ -56,9 +64,13 @@ export default function App() {
   })
 
   const [toast, setToast] = useState('')
+  const [nativeError, setNativeError] = useState('')
   const [cache, setCache] = useState({ files: 0, bytes: 0, limitBytes: 0 })
+  const [ytDlpVersion, setYtDlpVersion] = useState('')
   const [updating, setUpdating] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
+  const [syncOpen, setSyncOpen] = useState(false)
+  const [syncState, setSyncState] = useState({ configured: false, syncing: false, lastSyncAt: null, lastError: '', owner: '', repo: '', hasToken: false })
 
   const audioRef = useRef(null)
   const currentRef = useRef(null)
@@ -78,11 +90,18 @@ export default function App() {
   useEffect(() => {
     let alive = true
 
-    Promise.all([window.api.apiKeyStatus(), window.api.listFavorites()])
-      .then(([keyStatus, savedFavorites]) => {
+    Promise.all([
+      api.apiKeyStatus(),
+      api.listFavorites(),
+      api.getSyncState ? api.getSyncState() : Promise.resolve(null),
+      api.getYtDlpVersion ? api.getYtDlpVersion() : Promise.resolve(null),
+    ])
+      .then(([keyStatus, savedFavorites, sync, version]) => {
         if (!alive) return
         setHasKey(Boolean(keyStatus && keyStatus.hasKey))
         setFavorites(Array.isArray(savedFavorites) ? savedFavorites : [])
+        if (sync) setSyncState((prev) => ({ ...prev, ...sync }))
+        if (version?.version) setYtDlpVersion(String(version.version))
       })
       .catch(() => {
         if (!alive) return
@@ -90,7 +109,7 @@ export default function App() {
         showToast('Не удалось загрузить настройки приложения.')
       })
 
-    window.api
+    api
       .cacheStats()
       .then((stats) => {
         if (alive) setCache(stats)
@@ -103,15 +122,66 @@ export default function App() {
   }, [showToast])
 
   useEffect(() => {
-    localStorage.setItem('mathters:volume', String(volume))
-    if (audioRef.current) audioRef.current.volume = volume
-  }, [volume])
+    if (isAndroid) {
+      if (audioRef.current) {
+        audioRef.current.volume = 1
+        audioRef.current.muted = false
+      }
+      return
+    }
+    // Не сохраняем ноль как «обычную» громкость: на телефоне это выглядит как отсутствие звука.
+    const storedVolume = volume > 0 ? volume : 0.8
+    localStorage.setItem('mathters:volume', String(storedVolume))
+    if (audioRef.current) {
+      audioRef.current.volume = storedVolume
+      audioRef.current.muted = false
+    }
+  }, [volume, isAndroid])
 
   useEffect(() => {
-    const unsubscribe = window.api.onTrackProgress((payload) => {
+    const unsubscribe = api.onTrackProgress((payload) => {
       if (currentRef.current && payload.videoId === currentRef.current.id) {
         setDownloadProgress(Math.round(Number(payload.percent) || 0))
       }
+    })
+    return unsubscribe
+  }, [])
+
+  useEffect(() => {
+    if (!api.onCacheStats) return undefined
+    return api.onCacheStats((stats) => setCache(stats))
+  }, [])
+
+  useEffect(() => {
+    if (!isAndroid || !api.onNativeState) return undefined
+    return api.onNativeState((state) => {
+      if (state.status) setStatus(state.status)
+      setNativeError(state.status === 'error' ? state.error || 'Ошибка воспроизведения' : '')
+      if (Number.isFinite(state.currentTime)) setCurrentTime(state.currentTime)
+      if (Number.isFinite(state.duration)) setDuration(state.duration)
+      if (typeof state.shuffle === 'boolean') setShuffle(state.shuffle)
+      if (state.repeat === 'off') setLoop(false)
+      else if (state.repeat === 'all' || state.repeat === 'one') setLoop(true)
+      if (state.track && state.track.id) {
+        setCurrent((prev) => (prev && prev.id === state.track.id ? prev : state.track))
+        setUpNext((prev) => prev.filter((item) => item.id !== state.track.id))
+      }
+      if (state.status === 'error' && state.error) showToast(state.error)
+    })
+  }, [isAndroid, showToast])
+
+  useEffect(() => {
+    if (!isAndroid || !api.onNativeProgress) return undefined
+    return api.onNativeProgress((progress) => {
+      if (Number.isFinite(progress.currentTime)) setCurrentTime(progress.currentTime)
+      if (Number.isFinite(progress.duration) && progress.duration > 0) setDuration(progress.duration)
+    })
+  }, [isAndroid])
+
+  useEffect(() => {
+    if (!api.onSyncState) return undefined
+    const unsubscribe = api.onSyncState((state) => {
+      if (state) setSyncState((prev) => ({ ...prev, ...state }))
     })
     return unsubscribe
   }, [])
@@ -120,19 +190,46 @@ export default function App() {
     async (track, list) => {
       if (!track) return
       if (Array.isArray(list) && list.length) setQueue(list)
+      setNativeError('')
 
       const requestId = requestRef.current + 1
       requestRef.current = requestId
 
       setCurrent(track)
       setUpNext((prev) => prev.filter((item) => item.id !== track.id))
-      setStatus('loading')
+      // На Android статус пришлёт нативный плеер: он отличает кэш от реальной загрузки.
+      setStatus(isAndroid ? 'preparing' : 'loading')
       setDownloadProgress(0)
       setCurrentTime(0)
       setDuration(track.duration || 0)
 
+      if (isAndroid) {
+        try {
+          const base = Array.isArray(list) && list.length ? list : [track]
+          const queued = upNext.filter((item) => item.id !== track.id)
+          const rest = base.filter(
+            (item) => item.id !== track.id && !queued.some((entry) => entry.id === item.id),
+          )
+          const result = await api.nativePlay({
+            tracks: [track, ...queued, ...rest],
+            shuffle,
+            repeat: loop ? 'all' : 'off',
+          })
+          if (requestId !== requestRef.current) return
+          if (!result?.ok) {
+            setStatus('error')
+            showToast(result?.error || 'Не удалось запустить плеер.')
+          }
+        } catch (error) {
+          if (requestId !== requestRef.current) return
+          setStatus('error')
+          showToast('Ошибка воспроизведения: ' + (error?.message || 'неизвестная ошибка'))
+        }
+        return
+      }
+
       try {
-        const result = await window.api.resolveTrack(track.id)
+        const result = await api.resolveTrack(track.id)
         if (requestId !== requestRef.current) return
 
         if (!result.ok) {
@@ -144,21 +241,28 @@ export default function App() {
         const audio = audioRef.current
         if (!audio) return
         audio.src = result.url
-        audio.volume = volume
+        audio.volume = isAndroid ? 1 : volume > 0 ? volume : 0.8
+        audio.muted = false
         await audio.play()
         if (requestId !== requestRef.current) return
         setStatus('playing')
-        window.api.cacheStats().then(setCache).catch(() => {})
+        api.cacheStats().then(setCache).catch(() => {})
       } catch (error) {
         if (requestId !== requestRef.current) return
         setStatus('error')
         showToast('Ошибка воспроизведения: ' + (error && error.message ? error.message : 'неизвестная ошибка'))
       }
     },
-    [showToast, volume],
+    [showToast, volume, isAndroid, loop, shuffle, upNext],
   )
 
   const togglePlay = useCallback(() => {
+    if (isAndroid) {
+      if (!currentRef.current || status === 'loading') return
+      const action = status === 'playing' ? api.nativePause : api.nativeResume
+      action().catch((error) => showToast('Не удалось переключить воспроизведение: ' + (error?.message || '')))
+      return
+    }
     const audio = audioRef.current
     if (!audio || !currentRef.current || status === 'loading') return
 
@@ -171,7 +275,7 @@ export default function App() {
       audio.pause()
       setStatus('paused')
     }
-  }, [status, showToast])
+  }, [status, showToast, isAndroid])
 
   const handleSelect = useCallback(
     (track, list) => {
@@ -189,20 +293,29 @@ export default function App() {
     setShuffle((prev) => {
       const next = !prev
       localStorage.setItem('mathters:shuffle', String(next))
+      if (isAndroid) api.nativeSetShuffle(next).catch(() => {})
       return next
     })
-  }, [])
+  }, [isAndroid])
 
   const toggleLoop = useCallback(() => {
     setLoop((prev) => {
       const next = !prev
       localStorage.setItem('mathters:loop', String(next))
+      if (isAndroid) api.nativeSetRepeat(next ? 'all' : 'off').catch(() => {})
       return next
     })
-  }, [])
+  }, [isAndroid])
 
   const step = useCallback(
     (direction) => {
+      if (isAndroid) {
+        setNativeError('')
+        const action = direction > 0 ? api.nativeNext : api.nativePrevious
+        action().catch(() => {})
+        return
+      }
+
       const list = queue.length ? queue : results
 
       // Ручная очередь важнее shuffle и обычного порядка.
@@ -229,10 +342,15 @@ export default function App() {
       const nextTrack = list[nextIndex]
       if (nextTrack) playTrack(nextTrack, list)
     },
-    [playTrack, queue, results, shuffle, upNext],
+    [playTrack, queue, results, shuffle, upNext, isAndroid],
   )
 
   const seek = useCallback((value) => {
+    if (isAndroid) {
+      const time = Number(value)
+      if (Number.isFinite(time)) api.nativeSeek(time).catch(() => {})
+      return
+    }
     const audio = audioRef.current
     if (!audio) return
     const time = Number(value)
@@ -243,7 +361,7 @@ export default function App() {
       // не критично
     }
     setCurrentTime(time)
-  }, [])
+  }, [isAndroid])
 
   const runSearch = useCallback(
     async (raw) => {
@@ -261,7 +379,7 @@ export default function App() {
       })
 
       try {
-        const result = await window.api.search(text)
+        const result = await api.search(text)
         if (!result.ok) {
           setResults([])
           showToast(result.error || 'Не удалось выполнить поиск.')
@@ -281,7 +399,7 @@ export default function App() {
   const toggleFavorite = useCallback(
     async (track) => {
       try {
-        const result = await window.api.toggleFavorite(track)
+        const result = await api.toggleFavorite(track)
         setFavorites(result.favorites)
         showToast(result.added ? 'Добавлено в избранное' : 'Удалено из избранного')
       } catch {
@@ -317,7 +435,7 @@ export default function App() {
   const handleKeySaved = useCallback(async () => {
     setKeyGate(false)
     try {
-      const keyStatus = await window.api.apiKeyStatus()
+      const keyStatus = await api.apiKeyStatus()
       setHasKey(Boolean(keyStatus.hasKey))
       showToast('Ключ сохранён. Можно искать музыку.')
     } catch {
@@ -330,7 +448,7 @@ export default function App() {
       return
     }
     try {
-      const stats = await window.api.clearCache()
+      const stats = await api.clearCache()
       setCache(stats)
       showToast('Кэш очищен.')
     } catch {
@@ -341,12 +459,55 @@ export default function App() {
   const handleUpdateYtdlp = useCallback(async () => {
     setUpdating(true)
     try {
-      const result = await window.api.updateYtDlp()
+      const result = await api.updateYtDlp()
+      if (result?.version) setYtDlpVersion(String(result.version))
       showToast(result.message || 'yt-dlp обновлён.')
     } catch {
       showToast('Не удалось обновить yt-dlp.')
     } finally {
       setUpdating(false)
+    }
+  }, [showToast])
+
+  const handleSetCacheLimit = useCallback(async (limitBytes) => {
+    if (!api.setCacheLimit) return
+    try {
+      const stats = await api.setCacheLimit(limitBytes)
+      if (stats) setCache(stats)
+      showToast('Лимит кэша обновлён.')
+    } catch {
+      showToast('Не удалось изменить лимит кэша.')
+    }
+  }, [showToast])
+
+  const handleSyncNow = useCallback(async () => {
+    if (!api.syncNow) return
+    try {
+      const result = await api.syncNow()
+      if (result?.state) setSyncState((prev) => ({ ...prev, ...result.state }))
+      if (Array.isArray(result?.favorites)) setFavorites(result.favorites)
+      if (result?.ok) showToast('Синхронизация завершена.')
+      else if (result?.error) showToast(result.error)
+    } catch (error) {
+      showToast('Ошибка синхронизации: ' + (error?.message || 'неизвестная ошибка'))
+    }
+  }, [showToast])
+
+  const handleSaveSyncConfig = useCallback(async (config) => {
+    if (!api.configureSync) return { ok: false, error: 'Синхронизация недоступна.' }
+    try {
+      const result = await api.configureSync(config)
+      if (result?.state) setSyncState((prev) => ({ ...prev, ...result.state }))
+      if (result?.ok) {
+        showToast('Настройки синхронизации сохранены.')
+        return result
+      }
+      showToast(result?.error || 'Не удалось сохранить настройки.')
+      return result
+    } catch (error) {
+      const msg = error?.message || 'Не удалось сохранить настройки.'
+      showToast(msg)
+      return { ok: false, error: msg }
     }
   }, [showToast])
 
@@ -397,11 +558,25 @@ export default function App() {
           onClearCache={handleClearCache}
           onUpdateYtdlp={handleUpdateYtdlp}
           updating={updating}
+          ytDlpVersion={ytDlpVersion}
           onChangeKey={() => setKeyGate(true)}
           onSearch={runSearch}
+          syncState={syncState}
+          onSyncNow={handleSyncNow}
+          onOpenSync={() => setSyncOpen(true)}
         />
 
         <main className="main">
+          {ready && getPlatform() === 'android' && (
+            <MobileCachePanel
+              cache={cache}
+              onClearCache={handleClearCache}
+              onUpdateYtDlp={handleUpdateYtdlp}
+              onSetCacheLimit={handleSetCacheLimit}
+              updating={updating}
+              ytDlpVersion={ytDlpVersion}
+            />
+          )}
           {ready && (
             <header className="topbar">
               <form
@@ -456,15 +631,17 @@ export default function App() {
                 <span className="muted">
                   {favorites.length ? `${favorites.length} треков` : 'Пока ничего не сохранено'}
                 </span>
-                <button
-                  type="button"
-                  className="btn-import"
-                  onClick={() => setImportOpen(true)}
-                  title="Перенести Liked Songs из Spotify"
-                >
-                  <ImportIcon size={16} />
-                  Импорт из Spotify
-                </button>
+                {getPlatform() === 'electron' && (
+                  <button
+                    type="button"
+                    className="btn-import"
+                    onClick={() => setImportOpen(true)}
+                    title="Перенести Liked Songs из Spotify"
+                  >
+                    <ImportIcon size={16} />
+                    Импорт из Spotify
+                  </button>
+                )}
               </div>
 
               {favorites.length > 4 && (
@@ -545,6 +722,15 @@ export default function App() {
           )}
         </main>
 
+        {isAndroid && nativeError && status === 'error' && (
+          <div className="player-error" role="alert">
+            <span>{nativeError}</span>
+            <button type="button" onClick={() => setNativeError('')} aria-label="Скрыть ошибку">
+              ×
+            </button>
+          </div>
+        )}
+
         <PlayerBar
           track={current}
           status={status}
@@ -563,32 +749,52 @@ export default function App() {
           onPrev={() => step(-1)}
           onSeek={seek}
           onVolume={setVolume}
+          isAndroid={isAndroid}
+        />
+
+        <BottomNav
+          view={view}
+          onNavigate={setView}
+          favoritesCount={favorites.length}
+          onOpenSync={() => setSyncOpen(true)}
+          syncState={syncState}
         />
       </div>
 
-      <audio
-        ref={audioRef}
-        preload="metadata"
-        loop={loop}
-        onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
-        onLoadedMetadata={(event) => {
-          const value = event.currentTarget.duration
-          if (Number.isFinite(value) && value > 0) setDuration(value)
-        }}
-        onPlay={() => setStatus('playing')}
-        onPause={() => setStatus((prev) => (prev === 'playing' ? 'paused' : prev))}
-        onEnded={() => step(1)}
-        onError={() => {
-          if (!currentRef.current) return
-          setStatus('error')
-          showToast('Не удалось воспроизвести файл. Попробуйте очистить кэш и включить трек снова.')
-        }}
-      />
+      {!isAndroid && (
+        <audio
+          ref={audioRef}
+          preload="metadata"
+          loop={loop}
+          onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
+          onLoadedMetadata={(event) => {
+            const value = event.currentTarget.duration
+            if (Number.isFinite(value) && value > 0) setDuration(value)
+          }}
+          onPlay={() => setStatus('playing')}
+          onPause={() => setStatus((prev) => (prev === 'playing' ? 'paused' : prev))}
+          onEnded={() => step(1)}
+          onError={() => {
+            if (!currentRef.current) return
+            setStatus('error')
+            showToast('Не удалось воспроизвести файл. Попробуйте очистить кэш и включить трек снова.')
+          }}
+        />
+      )}
 
       {importOpen && (
         <SpotifyImport
           onClose={() => setImportOpen(false)}
           onImported={(nextFavorites) => setFavorites(nextFavorites)}
+        />
+      )}
+
+      {syncOpen && (
+        <SyncSettings
+          state={syncState}
+          onClose={() => setSyncOpen(false)}
+          onSave={handleSaveSyncConfig}
+          onSyncNow={handleSyncNow}
         />
       )}
 

@@ -1,3 +1,4 @@
+import { api } from '../lib/api.js'
 import { useState } from 'react'
 import { KeyIcon } from './Icons.jsx'
 
@@ -19,7 +20,7 @@ export default function ApiKeyGate({ onSaved, onCancel }) {
     setSaving(true)
     setError('')
     try {
-      const result = await window.api.saveApiKey(key)
+      const result = await api.saveApiKey(key)
       if (!result.ok) {
         setError(result.error || 'Не удалось сохранить ключ.')
         return
@@ -48,7 +49,7 @@ export default function ApiKeyGate({ onSaved, onCancel }) {
         <ol className="steps">
           <li>
             Откройте{' '}
-            <button type="button" className="link" onClick={() => window.api.openExternal(CONSOLE_URL)}>
+            <button type="button" className="link" onClick={() => api.openExternal(CONSOLE_URL)}>
               Google Cloud Console
             </button>{' '}
             и создайте проект.

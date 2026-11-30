@@ -2,6 +2,15 @@ import { BrandIcon, HomeIcon, HeartIcon, SearchIcon } from './Icons.jsx'
 import { formatBytes } from '../lib/format.js'
 import { MOODS } from '../lib/moods.js'
 
+function formatSyncTime(iso) {
+  if (!iso) return 'ещё не было'
+  try {
+    return new Date(iso).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
+  } catch {
+    return 'неизвестно'
+  }
+}
+
 export default function Sidebar({
   view,
   onNavigate,
@@ -11,8 +20,12 @@ export default function Sidebar({
   onClearCache,
   onUpdateYtdlp,
   updating,
+  ytDlpVersion,
   onChangeKey,
   onSearch,
+  syncState,
+  onSyncNow,
+  onOpenSync,
 }) {
   return (
     <aside className="sidebar">
@@ -74,16 +87,36 @@ export default function Sidebar({
           <span className="dot" />
           {hasKey ? 'API подключён' : 'Ключ API не задан'}
         </button>
+
+        <div className="side-sync">
+          <button type="button" className={syncState?.configured ? 'side-status ok' : 'side-status'} onClick={onOpenSync} title={syncState?.lastError || 'Настройки синхронизации'}>
+            <span className="dot" />
+            {syncState?.configured ? 'GitHub синхронизация' : 'Синхронизация не настроена'}
+          </button>
+          <div className="side-links">
+            <span title={syncState?.lastError || ''}>
+              {syncState?.syncing ? 'синхронизация…' : `синхр: ${formatSyncTime(syncState?.lastSyncAt)}`}
+            </span>
+            <button type="button" className="link-btn" onClick={onSyncNow} disabled={syncState?.syncing}>
+              синхр.
+            </button>
+            <button type="button" className="link-btn" onClick={onOpenSync}>
+              настройки
+            </button>
+          </div>
+          {syncState?.lastError ? <div className="side-sync-error" title={syncState.lastError}>{syncState.lastError}</div> : null}
+        </div>
+
         <div className="side-links">
-          <span title="Кэш ограничен 300 МБ: самые старые треки удаляются автоматически">
+          <span title="Самые старые треки удаляются автоматически">
             Кэш {formatBytes(cache.bytes)}
             {cache.limitBytes ? ` / ${formatBytes(cache.limitBytes)}` : ''}
           </span>
           <button type="button" className="link-btn" onClick={onClearCache} disabled={!cache.files}>
             очистить
           </button>
-          <button type="button" className="link-btn" onClick={onUpdateYtdlp} disabled={updating}>
-            {updating ? 'обновляю…' : 'yt-dlp'}
+          <button type="button" className="link-btn" onClick={onUpdateYtdlp} disabled={updating} title={ytDlpVersion ? `Версия: ${ytDlpVersion}` : ''}>
+            {updating ? 'обновляю…' : `yt-dlp${ytDlpVersion ? ` ${ytDlpVersion}` : ''}`}
           </button>
         </div>
       </div>

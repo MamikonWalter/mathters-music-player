@@ -138,3 +138,11 @@ export const ImportIcon = (props) => (
     <path d="M5 17.5v1.2c0 .7.6 1.3 1.3 1.3h11.4c.7 0 1.3-.6 1.3-1.3v-1.2" />
   </Svg>
 )
+export const SyncIcon = (props) => (
+  <Svg {...props}>
+    <path d="M20 7v5h-5" />
+    <path d="M20 12a8 8 0 0 0-14-4.9L4 9" />
+    <path d="M4 17v-5h5" />
+    <path d="M4 12a8 8 0 0 0 14 4.9L20 15" />
+  </Svg>
+)

@@ -1,0 +1,13 @@
+{
+  "appId": "com.mathters.music",
+  "appName": "Mathters",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  },
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    }
+  }
+}

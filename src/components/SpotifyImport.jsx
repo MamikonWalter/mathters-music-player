@@ -1,3 +1,4 @@
+import { api } from '../lib/api.js'
 import { useEffect, useMemo, useState } from 'react'
 import { ImportIcon } from './Icons.jsx'
 
@@ -24,7 +25,7 @@ export default function SpotifyImport({ onClose, onImported }) {
   const [cancelling, setCancelling] = useState(false)
 
   useEffect(() => {
-    const unsubscribe = window.api.onSpotifyProgress((payload) => {
+    const unsubscribe = api.onSpotifyProgress((payload) => {
       setProgress((previous) => ({ ...previous, ...payload }))
     })
     return unsubscribe
@@ -40,7 +41,7 @@ export default function SpotifyImport({ onClose, onImported }) {
     setChoosing(true)
     setError('')
     try {
-      const picked = await window.api.pickSpotifyFile()
+      const picked = await api.pickSpotifyFile()
       if (!picked.ok) {
         if (!picked.cancelled) setError(picked.error || 'Не удалось прочитать файл.')
         return
@@ -62,7 +63,7 @@ export default function SpotifyImport({ onClose, onImported }) {
     setPhase('importing')
 
     try {
-      const imported = await window.api.importSpotifyTracks(tracks)
+      const imported = await api.importSpotifyTracks(tracks)
       setResult(imported)
       if (Array.isArray(imported.favorites)) onImported(imported.favorites)
       if (!imported.ok) {
@@ -80,7 +81,7 @@ export default function SpotifyImport({ onClose, onImported }) {
   async function cancelImport() {
     setCancelling(true)
     try {
-      await window.api.cancelSpotifyImport()
+      await api.cancelSpotifyImport()
     } catch {
       setCancelling(false)
     }
@@ -139,7 +140,7 @@ export default function SpotifyImport({ onClose, onImported }) {
               <button
                 type="button"
                 className="link-btn"
-                onClick={() => window.api.openExternal(EXPORTIFY_URL)}
+                onClick={() => api.openExternal(EXPORTIFY_URL)}
               >
                 Открыть Exportify
               </button>
@@ -156,7 +157,7 @@ export default function SpotifyImport({ onClose, onImported }) {
               <button
                 type="button"
                 className="link-btn"
-                onClick={() => window.api.openExternal(SPOTIFY_PRIVACY_URL)}
+                onClick={() => api.openExternal(SPOTIFY_PRIVACY_URL)}
               >
                 Открыть настройки
               </button>

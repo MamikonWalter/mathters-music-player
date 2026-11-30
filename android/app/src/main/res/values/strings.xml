@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Mathters</string>
+    <string name="title_activity_main">Mathters</string>
+    <string name="package_name">com.mathters.music</string>
+    <string name="custom_url_scheme">com.mathters.music</string>
+</resources>
